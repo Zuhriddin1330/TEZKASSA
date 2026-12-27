@@ -3,6 +3,7 @@ import { PermissionsAndroid, Platform, Linking } from "react-native";
 import QRCode from "qrcode";
 import type { Receipt } from "./ledger";
 import { money } from "./receipt-format";
+import { ensureJobActive } from "./print-job";
 export type PrinterDevice = { name: string; address: string };
 export type PrinterConfig = PrinterDevice & { width: 384 | 576 };
 type PrinterModule = {
@@ -25,7 +26,8 @@ export async function openBluetoothSettings() {
     await Linking.sendIntent("android.settings.BLUETOOTH_SETTINGS");
   else await Linking.openSettings();
 }
-async function ready() {
+async function ready(signal?: AbortSignal) {
+  if (signal) ensureJobActive(signal);
   if (!native)
     throw Error(
       "Bevosita Bluetooth uchun TEZKASSA Android development build kerak",
@@ -38,20 +40,25 @@ async function ready() {
     )
       throw Error("Bluetooth ulanish ruxsatini bering");
   }
+  if (signal) ensureJobActive(signal);
   return native;
 }
-export async function pairedPrinters() {
-  return (await ready()).paired();
+export async function pairedPrinters(signal?: AbortSignal) {
+  return (await ready(signal)).paired();
 }
-export async function checkPrinter(p: PrinterConfig) {
-  await (await ready()).connect(p.address);
+export async function checkPrinter(p: PrinterConfig, signal?: AbortSignal) {
+  await (await ready(signal)).connect(p.address);
 }
-export async function testPrinter(p: PrinterConfig) {
+export async function testPrinter(p: PrinterConfig, signal?: AbortSignal) {
   await (
-    await ready()
+    await ready(signal)
   ).print(p.address, "TEZKASSA\nSinov cheki\nFISKAL CHEK EMAS", [], p.width);
 }
-export async function printBluetooth(p: PrinterConfig, r: Receipt) {
+export async function printBluetooth(
+  p: PrinterConfig,
+  r: Receipt,
+  signal?: AbortSignal,
+) {
   const q = QRCode.create("TEZKASSA:" + r.id, { errorCorrectionLevel: "M" });
   const rows = Array.from({ length: q.modules.size }, (_, y) =>
     Array.from({ length: q.modules.size }, (_, x) =>
@@ -77,5 +84,5 @@ export async function printBluetooth(p: PrinterConfig, r: Receipt) {
     "Xaridingiz uchun rahmat!",
     "Ichki chek kodi",
   ].join("\n");
-  await (await ready()).print(p.address, text, rows, p.width);
+  await (await ready(signal)).print(p.address, text, rows, p.width);
 }

@@ -69,3 +69,13 @@ Native printer moduli 384/576 dot ESC/POS raster rejimini qo‘llaydigan Bluetoo
 5. Ombor, harakatlar va kunlik hisobotni Excel ochadigan CSV faylga ulashing. **Sozlamalar → SQLite zaxira nusxasini saqlash** orqali bazaning alohida faylini o‘zingizga ishonchli joyga saqlang. Fayl tijoriy ma’lumotlarni o‘z ichiga oladi, boshqalarga yuborishda ehtiyot bo‘ling. Ilovada avtomatik tiklash va bulut sinkronizatsiyasi hali mavjud emas. PDF, Bluetooth va SQLite fayl ulashishni real Android telefonda tekshirish kerak.
 
 Sinash: 10 dona mahsulot qo‘shing (tannarx 9 000, sotuv 12 000). 3 dona soting, 2 donani buzilgan deb hisobdan chiqaring. Savdo tushumi 36 000, yalpi foyda 9 000, hisobdan chiqarish tannarxi 18 000, qoldiq 5 dona, xarajat bo‘lmasa hisoblangan foyda −9 000 bo‘ladi. Qayta ishga tushirganda tarix saqlanishi kerak.
+
+## 0.6 — Chek va printer soddalashtirildi
+
+- Savdo bazaga yozilgach ochiladigan alohida Chek sahifasida **Chekni chop etish** va **Yangi savdo** tugmalari doim ko‘rinadi. Yangi savdo tugmasi chop etish tugashini kutmaydi. Avvalgi chek Hisobotda qoladi.
+- Chek avval telefonda 58 yoki 80 mm PDF fayl sifatida yaratiladi. Unda mahsulotlar, narxlar, jami, chegirma, naqd, qaytim va ichki QR bor. Internet talab qilinmaydi. QR fiskal emas.
+- Chop etish kutishi Bluetooth uchun 35, Android/PDF uchun 45 soniya bilan cheklangan. Kutishni to‘xtatish yoki yangi savdoga o‘tish mumkin. Bu allaqachon printerga yuborilgan ma’lumotni bekor qilish kafolati emas. Qayta yuborishdan oldin qog‘ozni tekshiring.
+- Expo Go: chek sahifasida **Chekni chop etish**, keyin Android tanigan printer yoki PDF saqlash. Bluetooth juftlashning o‘zi Android chop etish xizmatini o‘rnatmaydi. Printer uchun mos Android print service bo‘lmasa, PDF ulashishdan yoki quyidagi APK usulidan foydalaning.
+- Alohida TEZKASSA APK: yuqoridagi EAS development build yo‘riqnomasiga amal qiling. Sozlamalar → Bluetooth sozlamalarini ochish → juftlash → Juftlangan printerlarni ko‘rish → Tanlash → 58/80 mm → Sinov chekini chiqarish. Sinov cheki chiqsa, kassaga qayting, savdoni yakunlang va **Chekni chop etish**ni bosing. Ilova tanlangan mos ESC/POS printerga yuboradi. Fizik printerda sinov va model mosligini tekshirish zarur.
+- Eski yozuvlar saqlanadi. Expo Go va alohida APK bazalari turli bo‘lishi mumkin. Ilova ma’lumotlarini tozalamang. 0.5 versiyadagi zaxira nusxasini saqlash funksiyasi mavjud, avtomatik tiklash hali yo‘q.
+- 0.5 da Chek oynasi qotsa, ilovani Android yaqindagi ilovalar ro‘yxatidan yoping va qayta oching. Savdoni yangidan yozmang, avval Hisobotni tekshiring. GitHub papkasida `git pull origin main`, `npm ci` va `npx expo start --go -c` orqali yangilang.

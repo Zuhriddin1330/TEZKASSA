@@ -1,4 +1,4 @@
-import React, { useState, useRef } from "react";
+import React, { useState, useRef, useEffect } from "react";
 import {
   Alert,
   Pressable,
@@ -10,6 +10,7 @@ import {
   KeyboardAvoidingView,
   Modal,
   Keyboard,
+  BackHandler,
 } from "react-native";
 import { SafeAreaProvider, SafeAreaView } from "react-native-safe-area-context";
 import { CameraView, useCameraPermissions } from "expo-camera";
@@ -46,6 +47,7 @@ import {
   type Checkout,
 } from "./checkout-state";
 import { money, receiptQR, printReceipt, shareReceipt } from "./receipt";
+import { boundedJob, ensureJobActive } from "./print-job";
 import { dailyReports, inventorySummary, storeDate } from "./daily-report";
 import {
   directPrinterAvailable,
@@ -301,13 +303,13 @@ export default function App() {
   const [printerBusy, setPrinterBusy] = useState(false);
   const [printerStatus, setPrinterStatus] = useState("");
   const printerLock = useRef(false);
-  const runPrinter = async (action: () => Promise<void>) => {
-    if (printerLock.current) return;
+  const runPrinter = async (action: (signal: AbortSignal) => Promise<void>) => {
+    if (printerLock.current || printLock.current) return;
     printerLock.current = true;
     setPrinterBusy(true);
     setPrinterStatus("");
     try {
-      await action();
+      await boundedJob(action, 35000);
     } catch (e) {
       setPrinterStatus(e instanceof Error ? e.message : String(e));
     } finally {
@@ -348,9 +350,15 @@ export default function App() {
   const [payment, setPayment] = useState(false);
   const [discountOpen, setDiscountOpen] = useState(false);
   const [receipt, setReceipt] = useState<Receipt>();
-  const [receiptOpen, setReceiptOpen] = useState(false);
+  const [receiptOrigin, setReceiptOrigin] = useState<"Kassa" | "Hisobot">(
+    "Kassa",
+  );
+  const [settingsFromReceipt, setSettingsFromReceipt] = useState(false);
   const [busy, setBusy] = useState(false);
+  const [printStatus, setPrintStatus] = useState("");
   const printLock = useRef(false);
+  const activePrint = useRef<AbortController | undefined>(undefined);
+  const activeReceipt = useRef<string | undefined>(undefined);
   const saleLock = useRef(false);
   const [returnLine, setReturnLine] = useState<{
     receipt: Receipt;
@@ -400,8 +408,25 @@ export default function App() {
   function navigate(tab: string) {
     closeScanner();
     Keyboard.dismiss();
+    if (tab === "Sozlamalar" && page === "Chek") setSettingsFromReceipt(true);
+    else if (tab !== "Sozlamalar") setSettingsFromReceipt(false);
     setPage(tab);
   }
+  useEffect(() => {
+    const listener = BackHandler.addEventListener("hardwareBackPress", () => {
+      if (page === "Chek") {
+        navigate(receiptOrigin);
+        return true;
+      }
+      if (page === "Sozlamalar" && settingsFromReceipt) {
+        navigate("Chek");
+        return true;
+      }
+      return false;
+    });
+    return () => listener.remove();
+  }, [page, receiptOrigin, settingsFromReceipt]);
+
   function closeFormScanner() {
     formScanRequest.current++;
     formScanLock.current = true;
@@ -509,9 +534,12 @@ export default function App() {
       update(emptyCheckout());
       closeScanner();
       setPayment(false);
-      setPage("Kassa");
+      setReceiptOrigin("Kassa");
       setReceipt(r);
-      setReceiptOpen(true);
+      activeReceipt.current = r.id;
+      setPrintStatus("");
+      setSettingsFromReceipt(false);
+      setPage("Chek");
       refresh();
       Keyboard.dismiss();
     } catch (e) {
@@ -524,30 +552,75 @@ export default function App() {
     }
   }
   async function output(kind: "print" | "share" | "bluetooth") {
-    if (!receipt || printLock.current) return;
+    if (!receipt || printLock.current || printerLock.current) return;
+    const snapshot = receipt;
+    const selected = printer;
+    const controller = new AbortController();
     printLock.current = true;
+    activePrint.current = controller;
     setBusy(true);
+    setPrintStatus(
+      kind === "bluetooth"
+        ? "Printerga yuborilmoqda…"
+        : "Chek PDF tayyorlanmoqda…",
+    );
+    const updateStatus = (message: string) => {
+      if (activeReceipt.current === snapshot.id) setPrintStatus(message);
+    };
     try {
-      if (kind === "bluetooth") {
-        if (!printer) throw Error("Printer tanlanmagan");
-        await printBluetooth(printer, receipt);
-        Alert.alert(
-          "Chek yuborildi",
-          "Printer qog‘ozini tekshiring. Savdo saqlangan.",
-        );
-      } else
-        await (kind === "print"
-          ? printReceipt(receipt)
-          : shareReceipt(receipt));
-    } catch {
-      Alert.alert(
-        "Chek chiqarilmadi",
-        "Savdo saqlangan. Hisobotdan chekni qayta ochishingiz mumkin.",
+      await boundedJob(
+        async (signal) => {
+          if (kind === "bluetooth") {
+            if (!selected) throw Error("Printer tanlanmagan");
+            await printBluetooth(selected, snapshot, signal);
+          } else if (kind === "print")
+            await printReceipt(
+              snapshot,
+              printerWidth === 576 ? 80 : 58,
+              signal,
+            );
+          else
+            await shareReceipt(
+              snapshot,
+              printerWidth === 576 ? 80 : 58,
+              signal,
+            );
+        },
+        kind === "bluetooth" ? 35000 : 45000,
+        controller,
+      );
+      updateStatus(
+        kind === "bluetooth"
+          ? "Chek printerga yuborildi. Qog‘oz chiqqanini tekshiring."
+          : kind === "print"
+            ? "Android chop etish oynasi ochildi. Printerni tanlab tasdiqlang."
+            : "PDF ulashish oynasi yakunlandi.",
+      );
+    } catch (e) {
+      updateStatus(
+        (e instanceof Error ? e.message : String(e)) + " Savdo saqlangan.",
       );
     } finally {
-      setBusy(false);
-      printLock.current = false;
+      if (activePrint.current === controller) {
+        activePrint.current = undefined;
+        printLock.current = false;
+        setBusy(false);
+      }
     }
+  }
+  function stopWaiting() {
+    if (!activePrint.current) return;
+    Alert.alert(
+      "Kutishni to‘xtatish",
+      "Printerga yuborilgan chek chiqishi mumkin. Qog‘ozni tekshirmasdan qayta chop etmang.",
+      [
+        { text: "Davom etish", style: "cancel" },
+        {
+          text: "Kutishni to‘xtatish",
+          onPress: () => activePrint.current?.abort(),
+        },
+      ],
+    );
   }
   const dates = dailyReports(
     sales,
@@ -601,7 +674,11 @@ export default function App() {
       .reduce((a, x) => a + x.quantity, 0);
   function openReceipt(r: Receipt) {
     setReceipt(r);
-    setReceiptOpen(true);
+    activeReceipt.current = r.id;
+    setPrintStatus("");
+    setReceiptOrigin("Hisobot");
+    setPage("Chek");
+    setSettingsFromReceipt(false);
   }
   let quote: number | undefined;
   if (returnLine) {
@@ -620,6 +697,7 @@ export default function App() {
       <SafeAreaView style={s.root}>
         <KeyboardAvoidingView style={{ flex: 1 }} behavior="padding">
           <ScrollView
+            key={page}
             keyboardShouldPersistTaps="handled"
             style={{ flex: 1 }}
             contentContainerStyle={s.content}
@@ -1224,6 +1302,115 @@ export default function App() {
                 ))}
               </>
             )}
+            {page === "Chek" && receipt && (
+              <>
+                <Text style={[s.bold, { color: green }]}>
+                  ✓ Savdo saqlangan
+                </Text>
+                <Text style={s.caption}>FISKAL CHEK EMAS · № {receipt.id}</Text>
+                <Text style={s.caption}>
+                  {new Date(receipt.time).toLocaleString("uz-UZ", {
+                    timeZone: "Asia/Tashkent",
+                  })}
+                </Text>
+                {receipt.lines.map((p) => (
+                  <View key={p.code} style={s.listRow}>
+                    <View style={{ flex: 1 }}>
+                      <Text style={s.bold}>{p.name}</Text>
+                      <Text style={s.caption}>
+                        {p.stock} × {money(p.price)}
+                      </Text>
+                      {returned(receipt, p) > 0 && (
+                        <Text style={s.caption}>
+                          Qaytarildi: {returned(receipt, p)} dona
+                        </Text>
+                      )}
+                    </View>
+                    <Text style={s.bold}>{money(p.stock * p.price)}</Text>
+                  </View>
+                ))}
+                <Text style={s.caption}>
+                  Jami {money(receipt.subtotal ?? receipt.total)} · Chegirma{" "}
+                  {money(receipt.discount ?? 0)}
+                </Text>
+                <Text style={s.title}>{money(receipt.total)}</Text>
+                <Text>
+                  Naqd {money(receipt.cash)} · Qaytim{" "}
+                  {money(receipt.cash - receipt.total)}
+                </Text>
+                {qr && (
+                  <View style={{ alignItems: "center" }}>
+                    <Svg
+                      width={132}
+                      height={132}
+                      viewBox={`0 0 ${qr.size} ${qr.size}`}
+                    >
+                      <Rect width={qr.size} height={qr.size} fill="white" />
+                      <Path d={qr.path} fill="black" />
+                    </Svg>
+                    <Text style={s.caption}>Ichki chek kodi</Text>
+                  </View>
+                )}
+                <View style={s.list}>
+                  <Text style={s.bold}>
+                    {directPrinterAvailable
+                      ? printer
+                        ? "Printer · " + printer.name
+                        : "Printer tanlanmagan"
+                      : "Android orqali chop etish"}
+                  </Text>
+                  <Text style={s.caption}>
+                    {directPrinterAvailable && printer
+                      ? "Tanlangan printerga bevosita yuboriladi."
+                      : directPrinterAvailable
+                        ? "Sozlamalarda juftlangan printerni tanlang."
+                        : "Expo Go oddiy Bluetooth ESC/POS printeriga bevosita ulanmaydi. Android tanigan printer yoki PDF dan foydalaning."}
+                  </Text>
+                  {directPrinterAvailable && (
+                    <Button
+                      tone="light"
+                      title="Android orqali chop etish"
+                      disabled={busy || printerBusy}
+                      onPress={() => output("print")}
+                    />
+                  )}
+                  <Button
+                    tone="light"
+                    title="PDF saqlash / ulashish"
+                    disabled={busy || printerBusy}
+                    onPress={() => output("share")}
+                  />
+                  <Button
+                    tone="neutral"
+                    title="Printer sozlamalari"
+                    onPress={() => navigate("Sozlamalar")}
+                  />
+                </View>
+                {receiptOrigin === "Hisobot" && (
+                  <Button
+                    tone="neutral"
+                    title="Hisobotga qaytish"
+                    onPress={() => navigate("Hisobot")}
+                  />
+                )}
+                {receiptOrigin === "Hisobot" &&
+                  receipt.lines
+                    .filter((p) => returned(receipt, p) < p.stock)
+                    .map((p) => (
+                      <Button
+                        key={p.code}
+                        tone="danger"
+                        title={"Qaytarish · " + p.name}
+                        onPress={() => {
+                          navigate("Hisobot");
+                          returnLock.current = false;
+                          setReturnQty("1");
+                          setReturnLine({ receipt, product: p });
+                        }}
+                      />
+                    ))}
+              </>
+            )}
             {page === "Sozlamalar" && (
               <>
                 <View style={s.hero}>
@@ -1238,60 +1425,78 @@ export default function App() {
                   </Text>
                 </View>
                 <View style={s.list}>
-                  <Text style={s.bold}>Bluetooth ulanish</Text>
-                  <Text style={s.caption}>
-                    Printeringizni yoqing, Android Bluetooth sozlamalarida
-                    juftlang, keyin qurilmani shu yerdan tanlang.
-                  </Text>
-                  <Button
-                    tone="light"
-                    title="Bluetooth sozlamalarini ochish"
-                    onPress={() => runPrinter(openBluetoothSettings)}
-                  />
-                  {!directPrinterAvailable && (
-                    <Text style={s.caption}>
-                      Bevosita ESC/POS chop etish uchun TEZKASSA development APK
-                      kerak. Expo Go orqali PDF va Android chop etish oynasi
-                      ishlaydi.
-                    </Text>
-                  )}
-                  <Button
-                    title="Juftlangan qurilmalarni qidirish"
-                    disabled={!directPrinterAvailable || printerBusy}
-                    onPress={() =>
-                      runPrinter(async () => {
-                        setDevices(await pairedPrinters());
-                        setPrinterStatus("Qurilmalar ro‘yxati yangilandi.");
-                      })
-                    }
-                  />
-                  {devices.map((d) => (
-                    <View style={s.row} key={d.address}>
-                      <View style={{ flex: 1 }}>
-                        <Text style={s.bold}>{d.name}</Text>
-                        <Text style={s.caption}>{d.address}</Text>
-                      </View>
+                  {directPrinterAvailable ? (
+                    <>
+                      <Text style={s.bold}>1. Printerni juftlang</Text>
+                      <Text style={s.caption}>
+                        Printeringizni yoqing, Android Bluetooth sozlamalarida
+                        juftlang, keyin qurilmani shu yerdan tanlang.
+                      </Text>
                       <Button
-                        small
                         tone="light"
-                        disabled={printerBusy}
-                        title={
-                          printer?.address === d.address
-                            ? "Tanlangan"
-                            : "Tanlash"
-                        }
+                        title="Bluetooth sozlamalarini ochish"
+                        disabled={printerBusy || busy}
                         onPress={() =>
-                          savePrinter({ ...d, width: printerWidth })
+                          runPrinter(() => openBluetoothSettings())
                         }
                       />
-                    </View>
-                  ))}
-                  <Text style={s.bold}>Qog‘oz o‘lchami</Text>
+                      <Button
+                        title="2. Juftlangan printerlarni ko‘rish"
+                        disabled={
+                          !directPrinterAvailable || printerBusy || busy
+                        }
+                        onPress={() =>
+                          runPrinter(async (signal) => {
+                            const found = await pairedPrinters(signal);
+                            ensureJobActive(signal);
+                            setDevices(found);
+                            setPrinterStatus(
+                              found.length
+                                ? "Printeringizni tanlang."
+                                : "Qurilma topilmadi. Android sozlamalarida juftlang.",
+                            );
+                          })
+                        }
+                      />
+                      {devices.map((d) => (
+                        <View style={s.row} key={d.address}>
+                          <View style={{ flex: 1 }}>
+                            <Text style={s.bold}>{d.name}</Text>
+                            <Text style={s.caption}>{d.address}</Text>
+                          </View>
+                          <Button
+                            small
+                            tone="light"
+                            disabled={printerBusy || busy}
+                            title={
+                              printer?.address === d.address
+                                ? "Tanlangan"
+                                : "Tanlash"
+                            }
+                            onPress={() =>
+                              savePrinter({ ...d, width: printerWidth })
+                            }
+                          />
+                        </View>
+                      ))}
+                    </>
+                  ) : (
+                    <Text style={s.caption}>
+                      Expo Go orqali chekni Android chop etish oynasidan yoki
+                      PDF orqali chiqaring. Bevosita Bluetooth ESC/POS uchun
+                      TEZKASSA development APK kerak.
+                    </Text>
+                  )}
+                  <Text style={s.bold}>
+                    {directPrinterAvailable
+                      ? "3. Qog‘oz o‘lchami"
+                      : "Qog‘oz o‘lchami"}
+                  </Text>
                   <View style={s.row}>
                     {([384, 576] as const).map((width) => (
                       <View key={width} style={{ flex: 1 }}>
                         <Button
-                          disabled={printerBusy}
+                          disabled={printerBusy || busy}
                           tone={printerWidth === width ? "green" : "light"}
                           title={width === 384 ? "58 mm" : "80 mm"}
                           onPress={() => {
@@ -1302,17 +1507,20 @@ export default function App() {
                       </View>
                     ))}
                   </View>
-                  {printer && (
+                  {printer && directPrinterAvailable && (
                     <>
                       <Text style={s.caption}>
                         Tanlangan: {printer.name} · {printer.address}
                       </Text>
                       <Button
-                        title="Ulanishni tekshirish"
-                        disabled={printerBusy || !directPrinterAvailable}
+                        title="Ulanishni tekshirish (ixtiyoriy)"
+                        disabled={
+                          printerBusy || busy || !directPrinterAvailable
+                        }
                         onPress={() =>
-                          runPrinter(async () => {
-                            await checkPrinter(printer);
+                          runPrinter(async (signal) => {
+                            await checkPrinter(printer, signal);
+                            ensureJobActive(signal);
                             setPrinterStatus(
                               "Bluetooth SPP ulanishi tekshirildi. Chop etish uchun sinov chekini yuboring.",
                             );
@@ -1321,11 +1529,14 @@ export default function App() {
                       />
                       <Button
                         tone="light"
-                        title="Sinov chekini yuborish"
-                        disabled={printerBusy || !directPrinterAvailable}
+                        title="4. Sinov chekini chiqarish"
+                        disabled={
+                          printerBusy || busy || !directPrinterAvailable
+                        }
                         onPress={() =>
-                          runPrinter(async () => {
-                            await testPrinter(printer);
+                          runPrinter(async (signal) => {
+                            await testPrinter(printer, signal);
+                            ensureJobActive(signal);
                             setPrinterStatus(
                               "Sinov cheki yuborildi. Qog‘oz chiqqanini tekshiring.",
                             );
@@ -1335,14 +1546,34 @@ export default function App() {
                       <Button
                         tone="neutral"
                         title="Printer tanlovini olib tashlash"
-                        disabled={printerBusy}
+                        disabled={printerBusy || busy}
                         onPress={() => savePrinter(undefined)}
                       />
                     </>
                   )}
                   {printerBusy && (
-                    <Text style={s.caption}>Bluetooth amali bajarilmoqda…</Text>
+                    <Text style={s.caption}>
+                      Bluetooth amali bajarilmoqda… (35 soniyagacha)
+                    </Text>
                   )}
+                  {printer && directPrinterAvailable && (
+                    <Text style={s.caption}>
+                      Sinov cheki chiqqach kassada savdoni yakunlang. Chek
+                      sahifasidagi “Chekni chop etish” tanlangan printerga
+                      yuboradi.
+                    </Text>
+                  )}
+                  {settingsFromReceipt && (
+                    <Button
+                      title="Saqlangan chekka qaytish"
+                      onPress={() => navigate("Chek")}
+                    />
+                  )}
+                  <Button
+                    tone="light"
+                    title="Kassaga qaytish"
+                    onPress={() => navigate("Kassa")}
+                  />
                   {!!printerStatus && (
                     <Text style={s.caption}>{printerStatus}</Text>
                   )}
@@ -1372,6 +1603,55 @@ export default function App() {
               </>
             )}
           </ScrollView>
+          {page === "Chek" && receipt && (
+            <View style={s.dock}>
+              {
+                <Text style={s.caption}>
+                  {busy
+                    ? printStatus || "Avvalgi chop etish amali davom etmoqda…"
+                    : printStatus ||
+                      "Savdo saqlangan. Chekni chiqarish yoki yangi savdoni boshlash mumkin."}
+                </Text>
+              }
+              <Button
+                title={
+                  busy
+                    ? "Chop etish amali davom etmoqda…"
+                    : directPrinterAvailable && !printer
+                      ? "Printer tanlash"
+                      : "Chekni chop etish"
+                }
+                disabled={busy || printerBusy}
+                onPress={() => {
+                  if (directPrinterAvailable && !printer) {
+                    navigate("Sozlamalar");
+                    return;
+                  }
+                  void output(
+                    directPrinterAvailable && printer ? "bluetooth" : "print",
+                  );
+                }}
+              />
+              <View style={s.row}>
+                <View style={{ flex: 1 }}>
+                  <Button
+                    tone="light"
+                    title="Yangi savdo"
+                    onPress={() => navigate("Kassa")}
+                  />
+                </View>
+                {busy && (
+                  <View style={{ flex: 1 }}>
+                    <Button
+                      tone="neutral"
+                      title="Kutishni to‘xtatish"
+                      onPress={stopWaiting}
+                    />
+                  </View>
+                )}
+              </View>
+            </View>
+          )}
           {page === "Kassa" && (
             <View style={s.dock}>
               <View style={s.row}>
@@ -1769,112 +2049,6 @@ export default function App() {
             }
             onPress={complete}
           />
-        </Sheet>
-        <Sheet
-          visible={receiptOpen}
-          onClose={() => {
-            if (!busy) setReceiptOpen(false);
-          }}
-        >
-          {receipt && (
-            <>
-              <Text style={s.title}>Savdo cheki</Text>
-              <Text style={s.caption}>FISKAL CHEK EMAS · № {receipt.id}</Text>
-              <Text style={s.caption}>
-                {new Date(receipt.time).toLocaleString()}
-              </Text>
-              {receipt.lines.map((p) => (
-                <View key={p.code} style={s.listRow}>
-                  <View style={{ flex: 1 }}>
-                    <Text style={s.bold}>{p.name}</Text>
-                    <Text style={s.caption}>
-                      {p.stock} × {money(p.price)}
-                    </Text>
-                    {returned(receipt, p) > 0 && (
-                      <Text style={s.caption}>
-                        Qaytarildi: {returned(receipt, p)} dona
-                      </Text>
-                    )}
-                  </View>
-                  <Text style={s.bold}>{money(p.stock * p.price)}</Text>
-                </View>
-              ))}
-              <Text style={s.caption}>
-                Jami {money(receipt.subtotal ?? receipt.total)} · Chegirma{" "}
-                {money(receipt.discount ?? 0)}
-              </Text>
-              <Text style={s.title}>{money(receipt.total)}</Text>
-              <Text>
-                Naqd {money(receipt.cash)} · Qaytim{" "}
-                {money(receipt.cash - receipt.total)}
-              </Text>
-              {qr && (
-                <View style={{ alignItems: "center" }}>
-                  <Svg
-                    width={132}
-                    height={132}
-                    viewBox={`0 0 ${qr.size} ${qr.size}`}
-                  >
-                    <Rect width={qr.size} height={qr.size} fill="white" />
-                    <Path d={qr.path} fill="black" />
-                  </Svg>
-                  <Text style={s.caption}>Ichki chek kodi</Text>
-                </View>
-              )}
-              <Button
-                title={busy ? "Tayyorlanmoqda…" : "Android orqali chop etish"}
-                disabled={busy}
-                onPress={() => output("print")}
-              />
-              {printer && directPrinterAvailable && (
-                <Button
-                  title={"Bluetooth chop etish · " + printer.name}
-                  disabled={busy || printerBusy}
-                  onPress={() => output("bluetooth")}
-                />
-              )}
-              <Button
-                tone="light"
-                title="Printer sozlamalari"
-                disabled={busy}
-                onPress={() => {
-                  setReceiptOpen(false);
-                  navigate("Sozlamalar");
-                }}
-              />
-              <Button
-                tone="light"
-                title="PDF ulashish"
-                disabled={busy}
-                onPress={() => output("share")}
-              />
-              <Button
-                tone="neutral"
-                title="Yangi savdo"
-                disabled={busy}
-                onPress={() => {
-                  setReceiptOpen(false);
-                  navigate("Kassa");
-                }}
-              />
-              {page === "Hisobot" &&
-                receipt.lines
-                  .filter((p) => returned(receipt, p) < p.stock)
-                  .map((p) => (
-                    <Button
-                      key={p.code}
-                      tone="danger"
-                      title={"Qaytarish · " + p.name}
-                      onPress={() => {
-                        setReceiptOpen(false);
-                        returnLock.current = false;
-                        setReturnQty("1");
-                        setReturnLine({ receipt, product: p });
-                      }}
-                    />
-                  ))}
-            </>
-          )}
         </Sheet>
         <Sheet visible={!!returnLine} onClose={() => setReturnLine(undefined)}>
           {returnLine && (

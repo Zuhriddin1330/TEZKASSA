@@ -250,3 +250,64 @@ assert.ok(movementsCsv(movements(db)).includes("Buzilgan"));
 console.log(
   "OK: write-off, archive, loss accounting, stock audit, price history, CSV safety, duplicate protection",
 );
+const { boundedJob, ensureJobActive, PrintTimeoutError } =
+  await import("./print-job.ts");
+const { createReceiptPdf } = await import("./receipt-pdf.ts");
+const { PDFDocument } = await import("pdf-lib");
+const pdf = await createReceiptPdf(
+  { ...r, lines: [{ ...r.lines[0], name: "Oʻzbek noni — Молоко" }] },
+  58,
+);
+assert.equal(Buffer.from(pdf.slice(0, 5)).toString(), "%PDF-");
+const pdfDocument = await PDFDocument.load(pdf);
+assert.equal(pdfDocument.getPageCount(), 1);
+assert.ok(
+  Math.abs(pdfDocument.getPage(0).getWidth() - (58 * 72) / 25.4) < 0.01,
+);
+const longPdf = await createReceiptPdf(
+  {
+    ...r,
+    lines: Array.from({ length: 90 }, (_, i) => ({
+      ...r.lines[0],
+      name: "Mahsulot " + i,
+    })),
+  },
+  80,
+);
+assert.ok((await PDFDocument.load(longPdf)).getPageCount() > 1);
+assert.equal(await boundedJob(async () => 42, 100), 42);
+let timeoutSignal;
+await assert.rejects(
+  boundedJob((signal) => {
+    timeoutSignal = signal;
+    return new Promise(() => {});
+  }, 10),
+  PrintTimeoutError,
+);
+assert.ok(timeoutSignal.aborted);
+let opened = false;
+const late = new AbortController();
+const lateJob = boundedJob(
+  async (signal) => {
+    await new Promise((ok) => setTimeout(ok, 30));
+    ensureJobActive(signal);
+    opened = true;
+  },
+  10,
+  late,
+);
+await assert.rejects(lateJob, PrintTimeoutError);
+await new Promise((ok) => setTimeout(ok, 40));
+assert.equal(opened, false);
+const canceled = new AbortController();
+const cancelledJob = boundedJob(
+  async () => new Promise(() => {}),
+  1000,
+  canceled,
+);
+canceled.abort();
+await assert.rejects(cancelledJob, /bekor qilindi/);
+assert.equal(await boundedJob(async () => "next sale", 100), "next sale");
+console.log(
+  "OK: 58/80mm PDF, Unicode, multi-page receipt, print timeout and cancellation",
+);

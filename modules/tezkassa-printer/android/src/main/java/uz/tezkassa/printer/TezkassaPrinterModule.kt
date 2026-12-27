@@ -15,26 +15,34 @@ import java.io.OutputStream
 import java.util.UUID
 import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicBoolean
 
 class TezkassaPrinterModule : Module() {
+  private val socketBusy = AtomicBoolean(false)
   private fun adapter() = (appContext.reactContext?.getSystemService(Context.BLUETOOTH_SERVICE) as? BluetoothManager)?.adapter
     ?: throw IllegalStateException("Bluetooth mavjud emas")
   private fun <T> socket(address: String, block: (BluetoothSocket) -> T): T {
-    val a = adapter()
-    check(a.isEnabled) { "Bluetooth yoqilmagan" }
-    val device = a.bondedDevices.firstOrNull { it.address == address } ?: error("Avval Android sozlamalarida printerni juftlang")
-    val s = device.createRfcommSocketToServiceRecord(UUID.fromString("00001101-0000-1000-8000-00805F9B34FB"))
-    val timer = Executors.newSingleThreadScheduledExecutor()
-    val timeout = timer.schedule({ runCatching { s.close() } }, 25, TimeUnit.SECONDS)
+    check(socketBusy.compareAndSet(false,true)) { "Avvalgi printer amali tugamagan. Biroz kuting." }
     try {
-      s.connect()
-      return block(s)
+      val a = adapter()
+      check(a.isEnabled) { "Bluetooth yoqilmagan" }
+      val device = a.bondedDevices.firstOrNull { it.address == address } ?: error("Avval Android sozlamalarida printerni juftlang")
+      val s = device.createRfcommSocketToServiceRecord(UUID.fromString("00001101-0000-1000-8000-00805F9B34FB"))
+      val timer = Executors.newSingleThreadScheduledExecutor()
+      val timeout = timer.schedule({ runCatching { s.close() } }, 25, TimeUnit.SECONDS)
+      try {
+        s.connect()
+        return block(s)
+      } finally {
+        timeout.cancel(false)
+        timer.shutdownNow()
+        runCatching { s.close() }
+      }
     } finally {
-      timeout.cancel(false)
-      timer.shutdownNow()
-      runCatching { s.close() }
+      socketBusy.set(false)
     }
   }
+
   // Raster bands avoid relying on printer code pages for Uzbek product names.
   private fun bitmap(out: OutputStream, image: Bitmap) {
     val rowBytes = (image.width + 7) / 8
