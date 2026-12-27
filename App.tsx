@@ -1,6 +1,7 @@
 import React, { useRef, useState } from "react";
 import {
   Alert,
+  Share,
   Pressable,
   Text,
   TextInput,
@@ -140,7 +141,7 @@ export default function App() {
               >
                 TEZKASSA
               </Text>
-              <Text style={s.note}>Mahalliy sinov • 0.1</Text>
+              <Text style={s.note}>Mahalliy sinov • 0.2</Text>
             </View>
             <Text style={s.title}>{page}</Text>
             {page === "Kassa" && (
@@ -155,10 +156,11 @@ export default function App() {
                   {lines.map((p) => (
                     <View style={s.row} key={p.code}>
                       <Text style={{ flex: 1, color: "white" }}>
-                        {p.name} × {cart[p.code]}
+                        {p.name} × {cart[p.code]} · {money(p.price * cart[p.code])}
                       </Text>
                       <Button light title="−" tap={() => change(p.code, -1)} />
                       <Button title="+" tap={() => change(p.code, 1)} />
+                      <Button light title="×" tap={() => change(p.code, -cart[p.code])} />
                     </View>
                   ))}
                   {!!total && (
@@ -295,12 +297,12 @@ export default function App() {
                   Qaytim {money(Math.max(0, +cash - total) || 0)}
                 </Text>
                 <Button
-                  title="Savdoni tasdiqlash"
+                  title="To‘lovni yakunlash va chek"
                   tap={() =>
                     attempt(() => {
-                      if (!/^\d+$/.test(cash))
-                        throw Error("Naqd pulni kiriting");
-                      const id = ticket.current;
+                      if (!/^\d+$/.test(cash) || +cash < total)
+                        throw Error("Yetarli naqd pulni kiriting");
+                      const id = ticket.current || String(Date.now());
                       if (!id) return;
                       const r = sell(db, id, cart, +cash);
                       ticket.current = "";
@@ -354,7 +356,7 @@ export default function App() {
                 </Text>
                 {receipt.lines.map((p) => (
                   <Text key={p.code}>
-                    {p.name} · {p.stock} × {money(p.price)}
+                    {p.name} · {p.stock} × {money(p.price)} = {money(p.stock * p.price)}
                   </Text>
                 ))}
                 <Text style={s.bold}>Jami {money(receipt.total)}</Text>
@@ -362,6 +364,8 @@ export default function App() {
                 <Text style={s.bold}>
                   Qaytim {money(receipt.cash - receipt.total)}
                 </Text>
+                <Button title="Chekni ulashish / chop etishga yuborish" tap={async () => { try { await Share.share({message: ["TEZKASSA", "FISKAL CHEK EMAS", "Chek № " + receipt.id, new Date(receipt.time).toLocaleString(), ...receipt.lines.map(p => p.name + " × " + p.stock + " = " + money(p.price * p.stock)), "Jami: " + money(receipt.total), "Naqd: " + money(receipt.cash), "Qaytim: " + money(receipt.cash - receipt.total)].join("\n")}); } catch { Alert.alert("Chekni ulashib bo‘lmadi"); } }} />
+                <Button light title="Yangi savdo" tap={() => { ticket.current = String(Date.now()); go("Kassa"); }} />
               </View>
             )}
           </ScrollView>
