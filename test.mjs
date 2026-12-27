@@ -81,3 +81,94 @@ assert.ok(receiptQR(second).path.length > 100);
 assert.throws(() => parseMoney("1e6"));
 assert.throws(() => changeQuantity(cleared, products(db)[0], 48));
 console.log("OK: discounts, next sale, refund, history, QR/HTML");
+const {
+  archiveProduct,
+  archivedProducts,
+  restoreProduct,
+  restock,
+  addExpense,
+  expenses,
+  getSetting,
+  setSetting,
+} = await import("./ledger.ts");
+const { dailyReports, inventorySummary, storeDate } =
+  await import("./daily-report.ts");
+add(db, { code: "002", name: "Non", price: 5000, cost: 4000, stock: 1 });
+assert.throws(() => archiveProduct(db, "002"));
+const nonSale = sell(db, "non-sale", { "002": 1 }, 5000);
+archiveProduct(db, "002");
+assert.ok(!products(db).some((p) => p.code === "002"));
+assert.equal(archivedProducts(db)[0].code, "002");
+assert.ok(db.prepare("select receipt from sales where id='non-sale'").get());
+const nonRefund = refund(db, "non-refund", "non-sale", "002", 1);
+assert.equal(products(db).find((p) => p.code === "002").stock, 1);
+assert.equal(archivedProducts(db).length, 0);
+restock(db, "002", 2);
+assert.equal(products(db).find((p) => p.code === "002").stock, 3);
+assert.throws(() => restock(db, "002", -1));
+add(db, { code: "003", name: "Choy", price: 10000, cost: 8000, stock: 0 });
+archiveProduct(db, "003");
+restoreProduct(db, "003");
+assert.ok(products(db).some((p) => p.code === "003"));
+assert.equal(inventorySummary(products(db)).empty.length, 1);
+setSetting(db, "printer", "example");
+assert.equal(getSetting(db, "printer"), "example");
+const dayOne = Date.parse("2026-12-27T18:59:00Z"),
+  dayTwo = Date.parse("2026-12-27T19:01:00Z");
+assert.equal(storeDate(dayOne), "2026-12-27");
+assert.equal(storeDate(dayTwo), "2026-12-28");
+addExpense(db, "e1", "Elektr", 1000, dayOne);
+assert.throws(() => addExpense(db, "e1", "Elektr", 1000, dayOne));
+assert.throws(() => addExpense(db, "e2", "", -1, dayOne));
+const daily = dailyReports(
+  [
+    { ...r, time: dayOne },
+    { ...nonSale, time: dayTwo },
+  ],
+  [{ ...nonRefund, time: dayTwo }],
+  expenses(db),
+  "2026-12-28",
+);
+assert.deepEqual(
+  daily.map((d) => [d.date, d.revenue, d.cost, d.gross, d.expense, d.net]),
+  [
+    ["2026-12-28", 0, 0, 0, 0, 0],
+    ["2026-12-27", 36000, 27000, 9000, 1000, 8000],
+  ],
+);
+// Existing SQLite database survives schema upgrades and process reopen.
+const file = "./ledger-persistence-test.db";
+const fs = await import("node:fs");
+fs.rmSync(file, { force: true });
+const adapt = (a) => {
+  a.execSync = a.exec.bind(a);
+  a.runSync = (s, ...v) => a.prepare(s).run(...v);
+  a.getAllSync = (s, ...v) => a.prepare(s).all(...v);
+  return a;
+};
+let old = adapt(new DatabaseSync(file));
+old.exec(
+  "CREATE TABLE products(code TEXT PRIMARY KEY,name TEXT NOT NULL,price INTEGER,cost INTEGER,stock INTEGER CHECK(stock>=0)); CREATE TABLE sales(id TEXT PRIMARY KEY,time INTEGER,receipt TEXT NOT NULL)",
+);
+old.runSync(
+  "INSERT INTO products VALUES(?,?,?,?,?)",
+  "001",
+  "Suv",
+  12000,
+  9000,
+  50,
+);
+old.runSync("INSERT INTO sales VALUES(?,?,?)", r.id, r.time, JSON.stringify(r));
+initialize(old);
+addExpense(old, "e", "Ijara", 1000);
+old.close();
+old = adapt(new DatabaseSync(file));
+initialize(old);
+assert.equal(products(old)[0].stock, 50);
+assert.equal(old.getAllSync("select * from sales").length, 1);
+assert.equal(expenses(old)[0].amount, 1000);
+old.close();
+fs.rmSync(file, { force: true });
+console.log(
+  "OK: archive, stock receipt, settings, Tashkent daily reports, expenses and migration persistence",
+);

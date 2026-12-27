@@ -1,0 +1,81 @@
+import { requireOptionalNativeModule } from "expo";
+import { PermissionsAndroid, Platform, Linking } from "react-native";
+import QRCode from "qrcode";
+import type { Receipt } from "./ledger";
+import { money } from "./receipt-format";
+export type PrinterDevice = { name: string; address: string };
+export type PrinterConfig = PrinterDevice & { width: 384 | 576 };
+type PrinterModule = {
+  paired(): Promise<PrinterDevice[]>;
+  connect(address: string): Promise<boolean>;
+  print(
+    address: string,
+    text: string,
+    rows: string[],
+    width: number,
+  ): Promise<boolean>;
+};
+const native =
+  Platform.OS === "android"
+    ? requireOptionalNativeModule<PrinterModule>("TezkassaPrinter")
+    : null;
+export const directPrinterAvailable = !!native;
+export async function openBluetoothSettings() {
+  if (Platform.OS === "android")
+    await Linking.sendIntent("android.settings.BLUETOOTH_SETTINGS");
+  else await Linking.openSettings();
+}
+async function ready() {
+  if (!native)
+    throw Error(
+      "Bevosita Bluetooth uchun TEZKASSA Android development build kerak",
+    );
+  if (Platform.OS === "android" && Number(Platform.Version) >= 31) {
+    if (
+      (await PermissionsAndroid.request(
+        PermissionsAndroid.PERMISSIONS.BLUETOOTH_CONNECT,
+      )) !== PermissionsAndroid.RESULTS.GRANTED
+    )
+      throw Error("Bluetooth ulanish ruxsatini bering");
+  }
+  return native;
+}
+export async function pairedPrinters() {
+  return (await ready()).paired();
+}
+export async function checkPrinter(p: PrinterConfig) {
+  await (await ready()).connect(p.address);
+}
+export async function testPrinter(p: PrinterConfig) {
+  await (
+    await ready()
+  ).print(p.address, "TEZKASSA\nSinov cheki\nFISKAL CHEK EMAS", [], p.width);
+}
+export async function printBluetooth(p: PrinterConfig, r: Receipt) {
+  const q = QRCode.create("TEZKASSA:" + r.id, { errorCorrectionLevel: "M" });
+  const rows = Array.from({ length: q.modules.size }, (_, y) =>
+    Array.from({ length: q.modules.size }, (_, x) =>
+      q.modules.get(y, x) ? "1" : "0",
+    ).join(""),
+  );
+  const text = [
+    "TEZKASSA",
+    "FISKAL CHEK EMAS",
+    "Chek № " + r.id,
+    new Date(r.time).toLocaleString("uz-UZ", { timeZone: "Asia/Tashkent" }),
+    "----------------------------",
+    ...r.lines.flatMap((l) => [
+      l.name,
+      l.stock + " × " + money(l.price) + " = " + money(l.stock * l.price),
+    ]),
+    "----------------------------",
+    "Jami: " + money(r.subtotal ?? r.total),
+    "Chegirma: " + money(r.discount ?? 0),
+    "TO‘LOV: " + money(r.total),
+    "Naqd: " + money(r.cash),
+    "Qaytim: " + money(r.cash - r.total),
+    "Xaridingiz uchun rahmat!",
+    "Ichki chek kodi",
+  ].join("\n");
+  await (await ready()).print(p.address, text, rows, p.width);
+}

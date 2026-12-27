@@ -1,0 +1,115 @@
+package uz.tezkassa.printer
+
+import android.bluetooth.BluetoothManager
+import android.bluetooth.BluetoothSocket
+import android.content.Context
+import android.graphics.Bitmap
+import android.graphics.Canvas
+import android.graphics.Color
+import android.text.Layout
+import android.text.StaticLayout
+import android.text.TextPaint
+import expo.modules.kotlin.modules.Module
+import expo.modules.kotlin.modules.ModuleDefinition
+import java.io.OutputStream
+import java.util.UUID
+import java.util.concurrent.Executors
+import java.util.concurrent.TimeUnit
+
+class TezkassaPrinterModule : Module() {
+  private fun adapter() = (appContext.reactContext?.getSystemService(Context.BLUETOOTH_SERVICE) as? BluetoothManager)?.adapter
+    ?: throw IllegalStateException("Bluetooth mavjud emas")
+  private fun <T> socket(address: String, block: (BluetoothSocket) -> T): T {
+    val a = adapter()
+    check(a.isEnabled) { "Bluetooth yoqilmagan" }
+    val device = a.bondedDevices.firstOrNull { it.address == address } ?: error("Avval Android sozlamalarida printerni juftlang")
+    val s = device.createRfcommSocketToServiceRecord(UUID.fromString("00001101-0000-1000-8000-00805F9B34FB"))
+    val timer = Executors.newSingleThreadScheduledExecutor()
+    val timeout = timer.schedule({ runCatching { s.close() } }, 25, TimeUnit.SECONDS)
+    try {
+      s.connect()
+      return block(s)
+    } finally {
+      timeout.cancel(false)
+      timer.shutdownNow()
+      runCatching { s.close() }
+    }
+  }
+  // Raster bands avoid relying on printer code pages for Uzbek product names.
+  private fun bitmap(out: OutputStream, image: Bitmap) {
+    val rowBytes = (image.width + 7) / 8
+    val pixels = IntArray(image.width)
+    for (top in 0 until image.height step 96) {
+      val height = minOf(96, image.height - top)
+      out.write(byteArrayOf(29, 118, 48, 0, (rowBytes and 255).toByte(), (rowBytes shr 8).toByte(), (height and 255).toByte(), (height shr 8).toByte()))
+      val bytes = ByteArray(rowBytes * height)
+      for (y in 0 until height) {
+        image.getPixels(pixels, 0, image.width, 0, top + y, image.width, 1)
+        for (x in pixels.indices) {
+          val c = pixels[x]
+          if ((Color.red(c) + Color.green(c) + Color.blue(c)) / 3 < 140) {
+            val i = y * rowBytes + x / 8
+            bytes[i] = (bytes[i].toInt() or (128 shr (x % 8))).toByte()
+          }
+        }
+      }
+      out.write(bytes)
+      out.flush()
+    }
+  }
+  private fun text(out: OutputStream, value: String, width: Int) {
+    val paint = TextPaint().apply { color = Color.BLACK; textSize = 22f; isAntiAlias = true }
+    val layout = StaticLayout.Builder.obtain(value, 0, value.length, paint, width - 16)
+      .setAlignment(Layout.Alignment.ALIGN_NORMAL).setIncludePad(true).build()
+    require(layout.height <= 24000) { "Chek juda uzun" }
+    val image = Bitmap.createBitmap(width, maxOf(1, layout.height + 12), Bitmap.Config.ARGB_8888)
+    try {
+      val c = Canvas(image)
+      c.drawColor(Color.WHITE)
+      c.translate(8f, 6f)
+      layout.draw(c)
+      bitmap(out, image)
+    } finally { image.recycle() }
+  }
+  private fun qr(out: OutputStream, rows: List<String>, width: Int) {
+    if (rows.isEmpty()) return
+    require(rows.size <= 177 && rows.all { it.length == rows.size && it.all { ch -> ch == '0' || ch == '1' } })
+    val scale = minOf(5, width / (rows.size + 8))
+    require(scale > 0)
+    val image = Bitmap.createBitmap(width, (rows.size + 8)*scale, Bitmap.Config.ARGB_8888)
+    try {
+      val c = Canvas(image)
+      c.drawColor(Color.WHITE)
+      val p = android.graphics.Paint().apply { color = Color.BLACK }
+      val start = (width - rows.size * scale) / 2f
+      rows.forEachIndexed { y, row -> row.forEachIndexed { x, v ->
+        if (v == '1') c.drawRect(start+x*scale, ((y+4)*scale).toFloat(), start+(x+1)*scale, ((y+5)*scale).toFloat(), p)
+      }}
+      bitmap(out,image)
+    } finally { image.recycle() }
+  }
+  override fun definition() = ModuleDefinition {
+    Name("TezkassaPrinter")
+    AsyncFunction("paired") {
+      val a = adapter()
+      check(a.isEnabled) { "Bluetooth yoqilmagan" }
+      a.bondedDevices.map { mapOf("name" to (it.name ?: "Bluetooth"), "address" to it.address) }.sortedBy { it["name"] }
+    }
+    AsyncFunction("connect") { address: String ->
+      socket(address) { true }
+    }
+    AsyncFunction("print") { address: String, value: String, rows: List<String>, width: Int ->
+      require(width == 384 || width == 576)
+      require(value.length <= 12000)
+      socket(address) { s ->
+        val out=s.outputStream
+        out.write(byteArrayOf(27,64))
+        text(out,value,width)
+        qr(out,rows,width)
+        out.write(byteArrayOf(10,10,10))
+        out.flush()
+      }
+      true
+    }
+  }
+}

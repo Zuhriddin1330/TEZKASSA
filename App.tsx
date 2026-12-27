@@ -23,6 +23,14 @@ import {
   refund,
   refunds,
   returnQuote,
+  archivedProducts,
+  archiveProduct,
+  restoreProduct,
+  restock,
+  expenses,
+  addExpense,
+  getSetting,
+  setSetting,
   type Product,
   type Receipt,
 } from "./ledger";
@@ -34,6 +42,17 @@ import {
   type Checkout,
 } from "./checkout-state";
 import { money, receiptQR, printReceipt, shareReceipt } from "./receipt";
+import { dailyReports, inventorySummary, storeDate } from "./daily-report";
+import {
+  directPrinterAvailable,
+  openBluetoothSettings,
+  pairedPrinters,
+  checkPrinter,
+  testPrinter,
+  printBluetooth,
+  type PrinterConfig,
+  type PrinterDevice,
+} from "./printer";
 const db = openDatabaseSync("tezkassa.db");
 initialize(db);
 const green = "#30765e",
@@ -137,6 +156,62 @@ export default function App() {
   const [sales, setSales] = useState(history);
   const [returns, setReturns] = useState(() => refunds(db));
   const [page, setPage] = useState("Kassa");
+  const [archived, setArchived] = useState(() => archivedProducts(db));
+  const [expenseList, setExpenseList] = useState(() => expenses(db));
+  const [reportDate, setReportDate] = useState(() => storeDate(Date.now()));
+  const [expenseOpen, setExpenseOpen] = useState(false);
+  const [expenseName, setExpenseName] = useState("");
+  const [expenseAmount, setExpenseAmount] = useState("");
+  const expenseLock = useRef(false);
+  const [incoming, setIncoming] = useState<Product>();
+  const [incomingQty, setIncomingQty] = useState("");
+  const incomingLock = useRef(false);
+  const [showArchive, setShowArchive] = useState(false);
+  const [devices, setDevices] = useState<PrinterDevice[]>([]);
+  const [printer, setPrinter] = useState<PrinterConfig | undefined>(() => {
+    try {
+      const value = JSON.parse(getSetting(db, "printer") ?? "null");
+      if (
+        value &&
+        typeof value.name === "string" &&
+        typeof value.address === "string" &&
+        (value.width === 384 || value.width === 576)
+      )
+        return value;
+    } catch {}
+    return undefined;
+  });
+  const [printerWidth, setPrinterWidth] = useState<384 | 576>(
+    printer?.width ?? 384,
+  );
+  const [printerBusy, setPrinterBusy] = useState(false);
+  const [printerStatus, setPrinterStatus] = useState("");
+  const printerLock = useRef(false);
+  const runPrinter = async (action: () => Promise<void>) => {
+    if (printerLock.current) return;
+    printerLock.current = true;
+    setPrinterBusy(true);
+    setPrinterStatus("");
+    try {
+      await action();
+    } catch (e) {
+      setPrinterStatus(e instanceof Error ? e.message : String(e));
+    } finally {
+      printerLock.current = false;
+      setPrinterBusy(false);
+    }
+  };
+  function savePrinter(value: PrinterConfig | undefined) {
+    attempt(() => {
+      setSetting(db, "printer", JSON.stringify(value ?? null));
+      setPrinter(value);
+      setPrinterStatus(
+        value
+          ? "Printer tanlandi. Ulanishni tekshiring."
+          : "Printer tanlovi olib tashlandi.",
+      );
+    });
+  }
   const [state, setState] = useState(emptyCheckout);
   const current = useRef(state);
   function update(next: Checkout) {
@@ -192,6 +267,8 @@ export default function App() {
     setItems(products(db));
     setSales(history());
     setReturns(refunds(db));
+    setArchived(archivedProducts(db));
+    setExpenseList(expenses(db));
   }
   function change(p: Product, n: number) {
     attempt(() => update(changeQuantity(current.current, p, n)));
@@ -252,7 +329,9 @@ export default function App() {
       return;
     }
     setForm((prev) => ({ ...prev, code: data }));
-    const existing = products(db).find((p) => p.code === data);
+    const existing = [...products(db), ...archivedProducts(db)].find(
+      (p) => p.code === data,
+    );
     if (existing) {
       Alert.alert(
         "Mahsulot omborda mavjud",
@@ -329,12 +408,22 @@ export default function App() {
       saleLock.current = false;
     }
   }
-  async function output(kind: "print" | "share") {
+  async function output(kind: "print" | "share" | "bluetooth") {
     if (!receipt || printLock.current) return;
     printLock.current = true;
     setBusy(true);
     try {
-      await (kind === "print" ? printReceipt(receipt) : shareReceipt(receipt));
+      if (kind === "bluetooth") {
+        if (!printer) throw Error("Printer tanlanmagan");
+        await printBluetooth(printer, receipt);
+        Alert.alert(
+          "Chek yuborildi",
+          "Printer qog‘ozini tekshiring. Savdo saqlangan.",
+        );
+      } else
+        await (kind === "print"
+          ? printReceipt(receipt)
+          : shareReceipt(receipt));
     } catch {
       Alert.alert(
         "Chek chiqarilmadi",
@@ -345,17 +434,29 @@ export default function App() {
       printLock.current = false;
     }
   }
-  const day = (n: number) =>
-    new Date(n).toLocaleDateString("en-CA", { timeZone: "Asia/Tashkent" });
-  const today = day(Date.now());
-  const todaySales = sales.filter((r) => day(r.time) === today),
-    todayReturns = returns.filter((r) => day(r.time) === today);
-  const sum =
-    todaySales.reduce((a, r) => a + r.total, 0) -
-    todayReturns.reduce((a, r) => a + r.amount, 0);
-  const profit =
-    todaySales.reduce((a, r) => a + r.profit, 0) -
-    todayReturns.reduce((a, r) => a + r.profit, 0);
+  const dates = dailyReports(sales, returns, expenseList);
+  const report = dates.find((d) => d.date === reportDate) ?? dates[0];
+  const inv = inventorySummary(items);
+  function archive(p: Product) {
+    Alert.alert(
+      "Mahsulotni arxivlash",
+      p.name + " faol ro‘yxatdan olinadi. Savdo tarixi saqlanadi.",
+      [
+        { text: "Bekor qilish", style: "cancel" },
+        {
+          text: "Arxivlash",
+          style: "destructive",
+          onPress: () =>
+            attempt(() => {
+              if (current.current.basket[p.code])
+                throw Error("Avval mahsulotni savatdan oling");
+              archiveProduct(db, p.code);
+              refresh();
+            }),
+        },
+      ],
+    );
+  }
   const returned = (r: Receipt, p: Product) =>
     returns
       .filter((x) => x.sale_id === r.id && x.code === p.code)
@@ -387,7 +488,12 @@ export default function App() {
           >
             <View style={s.row}>
               <Text style={s.brand}>TEZKASSA</Text>
-              <Text style={s.caption}>Mahalliy sinov · 0.3</Text>
+              <Button
+                small
+                tone="light"
+                title="⚙ Sozlamalar"
+                onPress={() => navigate("Sozlamalar")}
+              />
             </View>
             <Text style={s.title}>{page}</Text>
             {page === "Kassa" && (
@@ -565,6 +671,22 @@ export default function App() {
             )}
             {page === "Ombor" && (
               <>
+                <View style={s.hero}>
+                  <Text style={{ color: "#b8dacf" }}>
+                    Ombordagi mahsulotlar
+                  </Text>
+                  <Text style={s.heroAmount}>{inv.units} dona</Text>
+                  <Text style={{ color: "white" }}>
+                    {inv.count} xil · Tugagan: {inv.empty.length} · Kam qolgan:{" "}
+                    {inv.low.length}
+                  </Text>
+                  <Text style={{ color: "white" }}>
+                    Qoldiq tannarxi: {money(inv.cost)}
+                  </Text>
+                  <Text style={{ color: "white" }}>
+                    Sotish qiymati: {money(inv.retail)}
+                  </Text>
+                </View>
                 <Button title="+ Yangi mahsulot" onPress={() => addForm()} />
                 <TextInput
                   style={s.input}
@@ -575,44 +697,203 @@ export default function App() {
                 <View style={s.list}>
                   {filtered.map((p) => (
                     <View key={p.code} style={s.listRow}>
-                      <View style={{ flex: 1 }}>
+                      <View style={{ flex: 1, gap: 4 }}>
                         <Text style={s.bold}>{p.name}</Text>
                         <Text style={s.caption}>
                           {p.code} · {p.stock} dona
                         </Text>
-                        <Text style={s.amount}>{money(p.price)}</Text>
+                        <Text style={s.amount}>
+                          Sotish: {money(p.price)} · Kelish: {money(p.cost)}
+                        </Text>
+                        <Text
+                          style={{
+                            color:
+                              p.stock === 0
+                                ? "#a34332"
+                                : p.stock <= 5
+                                  ? "#a06a16"
+                                  : green,
+                            fontSize: 12,
+                            fontWeight: "700",
+                          }}
+                        >
+                          {p.stock === 0
+                            ? "Tugagan"
+                            : p.stock <= 5
+                              ? "Kam qolgan"
+                              : "Mavjud"}
+                        </Text>
                       </View>
-                      <Button
-                        small
-                        title="+ Savat"
-                        disabled={p.stock <= (state.basket[p.code] ?? 0)}
-                        onPress={() => {
-                          change(p, 1);
-                          navigate("Kassa");
-                          patch({ query: "" });
-                        }}
-                      />
+                      <View style={{ gap: 6 }}>
+                        <Button
+                          small
+                          tone="light"
+                          title="+ Kirim"
+                          onPress={() => {
+                            incomingLock.current = false;
+                            setIncomingQty("");
+                            setIncoming(p);
+                          }}
+                        />
+                        {p.stock === 0 ? (
+                          <Button
+                            small
+                            tone="danger"
+                            title="Arxivlash"
+                            onPress={() => archive(p)}
+                          />
+                        ) : (
+                          <Button
+                            small
+                            title="+ Savat"
+                            disabled={p.stock <= (state.basket[p.code] ?? 0)}
+                            onPress={() => {
+                              change(p, 1);
+                              navigate("Kassa");
+                              patch({ query: "" });
+                            }}
+                          />
+                        )}
+                      </View>
                     </View>
                   ))}
-                  {filtered.length === 0 && (
-                    <Text style={s.caption}>Mahsulotlar yo‘q</Text>
+                  {!filtered.length && (
+                    <Text style={s.caption}>Mahsulotlar yo‘q.</Text>
                   )}
                 </View>
+                <Button
+                  tone="neutral"
+                  title={
+                    (showArchive
+                      ? "Arxivni yopish"
+                      : "Arxivlangan mahsulotlar") +
+                    " (" +
+                    archived.length +
+                    ")"
+                  }
+                  onPress={() => setShowArchive(!showArchive)}
+                />
+                {showArchive && (
+                  <View style={s.list}>
+                    {archived.map((p) => (
+                      <View key={p.code} style={s.listRow}>
+                        <View style={{ flex: 1 }}>
+                          <Text style={s.bold}>{p.name}</Text>
+                          <Text style={s.caption}>{p.code}</Text>
+                        </View>
+                        <Button
+                          small
+                          tone="light"
+                          title="Tiklash"
+                          onPress={() =>
+                            attempt(() => {
+                              restoreProduct(db, p.code);
+                              refresh();
+                            })
+                          }
+                        />
+                      </View>
+                    ))}
+                    {!archived.length && (
+                      <Text style={s.caption}>Arxiv bo‘sh.</Text>
+                    )}
+                  </View>
+                )}
               </>
             )}
             {page === "Hisobot" && (
               <>
+                <View style={s.row}>
+                  <Text style={s.bold}>Kunlik hisobot</Text>
+                  <Button
+                    small
+                    tone="light"
+                    title="+ Xarajat"
+                    onPress={() => {
+                      expenseLock.current = false;
+                      setExpenseName("");
+                      setExpenseAmount("");
+                      setExpenseOpen(true);
+                    }}
+                  />
+                </View>
+                <ScrollView
+                  horizontal
+                  showsHorizontalScrollIndicator={false}
+                  contentContainerStyle={{ gap: 8 }}
+                >
+                  {dates.map((d) => (
+                    <Button
+                      key={d.date}
+                      small
+                      tone={report.date === d.date ? "green" : "light"}
+                      title={
+                        d.date === storeDate(Date.now())
+                          ? "Bugun · " + d.date
+                          : d.date
+                      }
+                      onPress={() => setReportDate(d.date)}
+                    />
+                  ))}
+                </ScrollView>
                 <View style={s.hero}>
                   <Text style={{ color: "#b8dacf" }}>
-                    Bugungi tushum (qaytarishlar bilan)
+                    {report.date} · Hisoblangan foyda
                   </Text>
-                  <Text style={s.heroAmount}>{money(sum)}</Text>
+                  <Text style={s.heroAmount}>{money(report.net)}</Text>
                   <Text style={{ color: "white" }}>
-                    Yalpi foyda · {money(profit)}
+                    Yalpi foyda {money(report.gross)}
+                  </Text>
+                  <Text style={{ color: "#b8dacf", fontSize: 12 }}>
+                    Kiritilgan xarajatlardan keyin. Soliq va yozilmagan
+                    xarajatlar hisobga olinmagan.
                   </Text>
                 </View>
-                <Text style={s.bold}>Savdo tarixi · {sales.length}</Text>
-                {sales.map((r) => (
+                <View style={s.list}>
+                  {[
+                    ["Tushum (qaytarishlar chegirilgan)", report.revenue],
+                    ["Sotilgan mahsulot tannarxi", report.cost],
+                    ["Yalpi foyda", report.gross],
+                    ["Kiritilgan xarajatlar", report.expense],
+                    ["Hisoblangan foyda", report.net],
+                  ].map(([label, value]) => (
+                    <View key={label} style={s.row}>
+                      <Text style={[s.caption, { flex: 1 }]}>{label}</Text>
+                      <Text style={s.bold}>{money(Number(value))}</Text>
+                    </View>
+                  ))}
+                  <Text style={s.caption}>
+                    Savdolar: {report.sales.length} · Qaytarishlar:{" "}
+                    {report.returns.length}
+                  </Text>
+                </View>
+                <View style={s.list}>
+                  <Text style={s.bold}>Ombor holati</Text>
+                  <Text style={s.caption}>
+                    {inv.units} dona · {inv.count} xil mahsulot
+                  </Text>
+                  <Text style={s.amount}>
+                    Tugagan: {inv.empty.length} · Kam qolgan: {inv.low.length}
+                  </Text>
+                  {[...inv.empty, ...inv.low].slice(0, 6).map((p) => (
+                    <Text
+                      key={p.code}
+                      style={{
+                        fontSize: 13,
+                        color: p.stock === 0 ? "#a34332" : "#a06a16",
+                      }}
+                    >
+                      {p.name} — {p.stock} dona
+                    </Text>
+                  ))}
+                  <Button
+                    tone="light"
+                    title="Omborga o‘tish"
+                    onPress={() => navigate("Ombor")}
+                  />
+                </View>
+                <Text style={s.bold}>Savdo tarixi · {report.date}</Text>
+                {report.sales.map((r) => (
                   <Pressable
                     key={r.id}
                     onPress={() => openReceipt(r)}
@@ -622,8 +903,13 @@ export default function App() {
                       <View style={{ flex: 1 }}>
                         <Text style={s.bold}>{money(r.total)}</Text>
                         <Text style={s.caption}>
-                          {new Date(r.time).toLocaleString()} · {r.lines.length}{" "}
-                          xil
+                          {new Date(r.time).toLocaleString("uz-UZ", {
+                            timeZone: "Asia/Tashkent",
+                          })}{" "}
+                          · {r.lines.length} xil
+                        </Text>
+                        <Text style={{ fontSize: 12, color: green }}>
+                          Yalpi foyda: {money(r.profit)}
                         </Text>
                       </View>
                       <Text style={{ color: green, fontWeight: "700" }}>
@@ -632,15 +918,174 @@ export default function App() {
                     </View>
                   </Pressable>
                 ))}
-                <Text style={s.bold}>Qaytarishlar · {returns.length}</Text>
-                {returns.map((r) => (
+                {!report.sales.length && (
+                  <Text style={s.caption}>Bu sanada savdo yo‘q.</Text>
+                )}
+                <Text style={s.bold}>
+                  Qaytarishlar · {report.returns.length}
+                </Text>
+                {report.returns.map((r) => (
                   <View style={s.list} key={r.id}>
                     <Text style={s.bold}>− {money(r.amount)}</Text>
                     <Text style={s.caption}>
                       {r.code} · {r.quantity} dona · Chek {r.sale_id}
                     </Text>
+                    <Text style={s.caption}>
+                      {new Date(r.time).toLocaleString("uz-UZ", {
+                        timeZone: "Asia/Tashkent",
+                      })}
+                    </Text>
                   </View>
                 ))}
+                <Text style={s.bold}>
+                  Xarajatlar · {report.expenses.length}
+                </Text>
+                {report.expenses.map((e) => (
+                  <View key={e.id} style={s.list}>
+                    <Text style={s.bold}>
+                      {e.name} · {money(e.amount)}
+                    </Text>
+                    <Text style={s.caption}>
+                      {new Date(e.time).toLocaleString("uz-UZ", {
+                        timeZone: "Asia/Tashkent",
+                      })}
+                    </Text>
+                  </View>
+                ))}
+              </>
+            )}
+            {page === "Sozlamalar" && (
+              <>
+                <View style={s.hero}>
+                  <Text style={{ color: "#b8dacf" }}>CHEK PRINTERI</Text>
+                  <Text style={s.heroAmount}>
+                    {printer?.name ?? "Tanlanmagan"}
+                  </Text>
+                  <Text style={{ color: "white" }}>
+                    {directPrinterAvailable
+                      ? "Bluetooth Classic (ESC/POS) moduli faol"
+                      : "Expo Go: tizim orqali chop etish"}
+                  </Text>
+                </View>
+                <View style={s.list}>
+                  <Text style={s.bold}>Bluetooth ulanish</Text>
+                  <Text style={s.caption}>
+                    Printeringizni yoqing, Android Bluetooth sozlamalarida
+                    juftlang, keyin qurilmani shu yerdan tanlang.
+                  </Text>
+                  <Button
+                    tone="light"
+                    title="Bluetooth sozlamalarini ochish"
+                    onPress={() => runPrinter(openBluetoothSettings)}
+                  />
+                  {!directPrinterAvailable && (
+                    <Text style={s.caption}>
+                      Bevosita ESC/POS chop etish uchun TEZKASSA development APK
+                      kerak. Expo Go orqali PDF va Android chop etish oynasi
+                      ishlaydi.
+                    </Text>
+                  )}
+                  <Button
+                    title="Juftlangan qurilmalarni qidirish"
+                    disabled={!directPrinterAvailable || printerBusy}
+                    onPress={() =>
+                      runPrinter(async () => {
+                        setDevices(await pairedPrinters());
+                        setPrinterStatus("Qurilmalar ro‘yxati yangilandi.");
+                      })
+                    }
+                  />
+                  {devices.map((d) => (
+                    <View style={s.row} key={d.address}>
+                      <View style={{ flex: 1 }}>
+                        <Text style={s.bold}>{d.name}</Text>
+                        <Text style={s.caption}>{d.address}</Text>
+                      </View>
+                      <Button
+                        small
+                        tone="light"
+                        disabled={printerBusy}
+                        title={
+                          printer?.address === d.address
+                            ? "Tanlangan"
+                            : "Tanlash"
+                        }
+                        onPress={() =>
+                          savePrinter({ ...d, width: printerWidth })
+                        }
+                      />
+                    </View>
+                  ))}
+                  <Text style={s.bold}>Qog‘oz o‘lchami</Text>
+                  <View style={s.row}>
+                    {([384, 576] as const).map((width) => (
+                      <View key={width} style={{ flex: 1 }}>
+                        <Button
+                          disabled={printerBusy}
+                          tone={printerWidth === width ? "green" : "light"}
+                          title={width === 384 ? "58 mm" : "80 mm"}
+                          onPress={() => {
+                            setPrinterWidth(width);
+                            if (printer) savePrinter({ ...printer, width });
+                          }}
+                        />
+                      </View>
+                    ))}
+                  </View>
+                  {printer && (
+                    <>
+                      <Text style={s.caption}>
+                        Tanlangan: {printer.name} · {printer.address}
+                      </Text>
+                      <Button
+                        title="Ulanishni tekshirish"
+                        disabled={printerBusy || !directPrinterAvailable}
+                        onPress={() =>
+                          runPrinter(async () => {
+                            await checkPrinter(printer);
+                            setPrinterStatus(
+                              "Bluetooth SPP ulanishi tekshirildi. Chop etish uchun sinov chekini yuboring.",
+                            );
+                          })
+                        }
+                      />
+                      <Button
+                        tone="light"
+                        title="Sinov chekini yuborish"
+                        disabled={printerBusy || !directPrinterAvailable}
+                        onPress={() =>
+                          runPrinter(async () => {
+                            await testPrinter(printer);
+                            setPrinterStatus(
+                              "Sinov cheki yuborildi. Qog‘oz chiqqanini tekshiring.",
+                            );
+                          })
+                        }
+                      />
+                      <Button
+                        tone="neutral"
+                        title="Printer tanlovini olib tashlash"
+                        disabled={printerBusy}
+                        onPress={() => savePrinter(undefined)}
+                      />
+                    </>
+                  )}
+                  {printerBusy && (
+                    <Text style={s.caption}>Bluetooth amali bajarilmoqda…</Text>
+                  )}
+                  {!!printerStatus && (
+                    <Text style={s.caption}>{printerStatus}</Text>
+                  )}
+                </View>
+                <View style={s.list}>
+                  <Text style={s.bold}>Ma’lumotlar</Text>
+                  <Text style={s.caption}>
+                    Kunlik savdolar, qaytarishlar va ombor ushbu telefondagi
+                    SQLite bazasida saqlanadi. Ilovani o‘chirish yoki
+                    ma’lumotlarini tozalash ularni yo‘qotishi mumkin. Bulutga
+                    zaxiralash hali ulanmagan.
+                  </Text>
+                </View>
               </>
             )}
           </ScrollView>
@@ -699,6 +1144,79 @@ export default function App() {
             ))}
           </View>
         </KeyboardAvoidingView>
+        <Sheet visible={expenseOpen} onClose={() => setExpenseOpen(false)}>
+          <Text style={s.title}>Bugungi xarajat</Text>
+          <Text style={s.caption}>{storeDate(Date.now())}</Text>
+          <TextInput
+            style={s.input}
+            placeholder="Masalan: ijara, elektr, transport"
+            value={expenseName}
+            onChangeText={setExpenseName}
+          />
+          <TextInput
+            style={s.input}
+            keyboardType="number-pad"
+            placeholder="Summa (so‘m)"
+            value={expenseAmount}
+            onChangeText={setExpenseAmount}
+          />
+          <Text style={s.caption}>
+            Mahsulot kelish tannarxini bu yerga qayta kiritmang.
+          </Text>
+          <Button
+            title="Xarajatni saqlash"
+            onPress={() => {
+              if (expenseLock.current) return;
+              expenseLock.current = true;
+              try {
+                addExpense(db, newId(), expenseName, parseMoney(expenseAmount));
+                setExpenseOpen(false);
+                setReportDate(storeDate(Date.now()));
+                refresh();
+              } catch (e) {
+                expenseLock.current = false;
+                Alert.alert("Tekshiring", String(e));
+              }
+            }}
+          />
+        </Sheet>
+        <Sheet visible={!!incoming} onClose={() => setIncoming(undefined)}>
+          {incoming && (
+            <>
+              <Text style={s.title}>Omborga kirim</Text>
+              <Text style={s.bold}>{incoming.name}</Text>
+              <Text style={s.caption}>
+                Hozir: {incoming.stock} dona · Kelish narxi:{" "}
+                {money(incoming.cost)}
+              </Text>
+              <Text style={s.caption}>
+                Mavjud kelish narxi bo‘yicha qo‘shimcha dona kiriting.
+              </Text>
+              <TextInput
+                style={s.input}
+                placeholder="Kirim soni"
+                keyboardType="number-pad"
+                value={incomingQty}
+                onChangeText={setIncomingQty}
+              />
+              <Button
+                title="Kirimni saqlash"
+                onPress={() => {
+                  if (incomingLock.current) return;
+                  incomingLock.current = true;
+                  try {
+                    restock(db, incoming.code, parseMoney(incomingQty));
+                    setIncoming(undefined);
+                    refresh();
+                  } catch (e) {
+                    incomingLock.current = false;
+                    Alert.alert("Kirim saqlanmadi", String(e));
+                  }
+                }}
+              />
+            </>
+          )}
+        </Sheet>
         <Sheet visible={adding} onClose={closeProductForm}>
           <Text style={s.title}>Yangi mahsulot</Text>
           {formCamera ? (
@@ -883,9 +1401,25 @@ export default function App() {
                 </View>
               )}
               <Button
-                title={busy ? "Tayyorlanmoqda…" : "Chekni chop etish"}
+                title={busy ? "Tayyorlanmoqda…" : "Android orqali chop etish"}
                 disabled={busy}
                 onPress={() => output("print")}
+              />
+              {printer && directPrinterAvailable && (
+                <Button
+                  title={"Bluetooth chop etish · " + printer.name}
+                  disabled={busy || printerBusy}
+                  onPress={() => output("bluetooth")}
+                />
+              )}
+              <Button
+                tone="light"
+                title="Printer sozlamalari"
+                disabled={busy}
+                onPress={() => {
+                  setReceiptOpen(false);
+                  navigate("Sozlamalar");
+                }}
               />
               <Button
                 tone="light"

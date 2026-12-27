@@ -25,10 +25,17 @@ export function initialize(db: DB) {
  CREATE TABLE IF NOT EXISTS products(code TEXT PRIMARY KEY,name TEXT NOT NULL,price INTEGER,cost INTEGER,stock INTEGER CHECK(stock>=0));
  CREATE TABLE IF NOT EXISTS sales(id TEXT PRIMARY KEY, time INTEGER, receipt TEXT NOT NULL);
  CREATE TABLE IF NOT EXISTS refunds(id TEXT PRIMARY KEY, sale_id TEXT NOT NULL REFERENCES sales(id), code TEXT NOT NULL, quantity INTEGER NOT NULL CHECK(quantity>0), time INTEGER NOT NULL, amount INTEGER NOT NULL, profit INTEGER NOT NULL);
- CREATE INDEX IF NOT EXISTS refunds_sale ON refunds(sale_id,code);`);
+ CREATE INDEX IF NOT EXISTS refunds_sale ON refunds(sale_id,code);
+ CREATE TABLE IF NOT EXISTS archived_products(code TEXT PRIMARY KEY REFERENCES products(code), time INTEGER NOT NULL);
+ CREATE TABLE IF NOT EXISTS expenses(id TEXT PRIMARY KEY, time INTEGER NOT NULL, name TEXT NOT NULL, amount INTEGER NOT NULL CHECK(amount>0));
+ CREATE TABLE IF NOT EXISTS settings(key TEXT PRIMARY KEY,value TEXT NOT NULL);
+ CREATE INDEX IF NOT EXISTS sales_time ON sales(time);
+ CREATE INDEX IF NOT EXISTS expenses_time ON expenses(time);`);
 }
 export function products(db: DB) {
-  return db.getAllSync<Product>("SELECT * FROM products ORDER BY name");
+  return db.getAllSync<Product>(
+    "SELECT * FROM products WHERE code NOT IN (SELECT code FROM archived_products) ORDER BY name",
+  );
 }
 export function add(db: DB, p: Product) {
   if (
@@ -64,7 +71,7 @@ export function sell(
       profit = 0;
     for (const [code, q] of Object.entries(basket)) {
       const [p] = db.getAllSync<Product>(
-        "SELECT * FROM products WHERE code=?",
+        "SELECT * FROM products WHERE code=? AND code NOT IN (SELECT code FROM archived_products)",
         code,
       );
       if (!p || !Number.isSafeInteger(q) || q < 1 || q > p.stock)
@@ -211,10 +218,96 @@ export function refund(
       quantity,
       code,
     );
+    db.runSync("DELETE FROM archived_products WHERE code=?", code);
     db.execSync("COMMIT");
     return result;
   } catch (e) {
     db.execSync("ROLLBACK");
     throw e;
   }
+}
+
+export function archivedProducts(db: DB) {
+  return db.getAllSync<Product>(
+    "SELECT p.* FROM products p JOIN archived_products a ON a.code=p.code ORDER BY p.name",
+  );
+}
+export function archiveProduct(db: DB, code: string) {
+  const result = db.runSync(
+    "INSERT INTO archived_products(code,time) SELECT code,? FROM products WHERE code=? AND stock=0 ON CONFLICT(code) DO NOTHING",
+    Date.now(),
+    code,
+  );
+  if (!result.changes)
+    throw Error("Faqat qoldig‘i 0 bo‘lgan mavjud mahsulotni arxivlash mumkin");
+}
+export function restoreProduct(db: DB, code: string) {
+  db.runSync("DELETE FROM archived_products WHERE code=?", code);
+}
+export function restock(db: DB, code: string, quantity: number) {
+  if (!Number.isSafeInteger(quantity) || quantity <= 0)
+    throw Error("Kirim soni musbat butun son bo‘lishi kerak");
+  db.execSync("BEGIN IMMEDIATE");
+  try {
+    const [p] = db.getAllSync<Product>(
+      "SELECT * FROM products WHERE code=?",
+      code,
+    );
+    if (!p || !Number.isSafeInteger(p.stock + quantity))
+      throw Error("Qoldiq noto‘g‘ri");
+    db.runSync(
+      "UPDATE products SET stock=stock+? WHERE code=?",
+      quantity,
+      code,
+    );
+    db.runSync("DELETE FROM archived_products WHERE code=?", code);
+    db.execSync("COMMIT");
+  } catch (e) {
+    db.execSync("ROLLBACK");
+    throw e;
+  }
+}
+export type Expense = {
+  id: string;
+  time: number;
+  name: string;
+  amount: number;
+};
+export function expenses(db: DB) {
+  return db.getAllSync<Expense>("SELECT * FROM expenses ORDER BY time DESC");
+}
+export function addExpense(
+  db: DB,
+  id: string,
+  name: string,
+  amount: number,
+  time = Date.now(),
+) {
+  if (
+    !name.trim() ||
+    !Number.isSafeInteger(amount) ||
+    amount <= 0 ||
+    !Number.isSafeInteger(time)
+  )
+    throw Error("Xarajat nomi va summasini tekshiring");
+  db.runSync(
+    "INSERT INTO expenses VALUES(?,?,?,?)",
+    id,
+    time,
+    name.trim(),
+    amount,
+  );
+}
+export function getSetting(db: DB, key: string) {
+  return db.getAllSync<{ value: string }>(
+    "SELECT value FROM settings WHERE key=?",
+    key,
+  )[0]?.value;
+}
+export function setSetting(db: DB, key: string, value: string) {
+  db.runSync(
+    "INSERT INTO settings VALUES(?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value",
+    key,
+    value,
+  );
 }
