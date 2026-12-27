@@ -1,4 +1,10 @@
-import type { Receipt, Refund, Expense, Product } from "./ledger";
+import type {
+  Receipt,
+  Refund,
+  Expense,
+  Product,
+  StockMovement,
+} from "./ledger";
 export function storeDate(time: number) {
   const parts = new Intl.DateTimeFormat("en-CA", {
     timeZone: "Asia/Tashkent",
@@ -14,6 +20,7 @@ export function dailyReports(
   returns: Refund[],
   expenses: Expense[],
   today = storeDate(Date.now()),
+  movements: StockMovement[] = [],
 ) {
   const records = new Map<
     string,
@@ -27,6 +34,7 @@ export function dailyReports(
       gross: number;
       expense: number;
       net: number;
+      loss: number;
     }
   >();
   function get(date: string) {
@@ -41,6 +49,7 @@ export function dailyReports(
         gross: 0,
         expense: 0,
         net: 0,
+        loss: 0,
       });
     return records.get(date)!;
   }
@@ -62,9 +71,13 @@ export function dailyReports(
     d.expenses.push(e);
     d.expense += e.amount;
   }
+  for (const m of movements) {
+    if (m.kind === "writeoff")
+      get(storeDate(m.time)).loss += -m.quantity * m.unit_cost;
+  }
   for (const d of records.values()) {
     d.gross = d.revenue - d.cost;
-    d.net = d.gross - d.expense;
+    d.net = d.gross - d.expense - d.loss;
   }
   return [...records.values()].sort((a, b) => b.date.localeCompare(a.date));
 }

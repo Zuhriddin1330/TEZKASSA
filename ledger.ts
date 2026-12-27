@@ -30,7 +30,18 @@ export function initialize(db: DB) {
  CREATE TABLE IF NOT EXISTS expenses(id TEXT PRIMARY KEY, time INTEGER NOT NULL, name TEXT NOT NULL, amount INTEGER NOT NULL CHECK(amount>0));
  CREATE TABLE IF NOT EXISTS settings(key TEXT PRIMARY KEY,value TEXT NOT NULL);
  CREATE INDEX IF NOT EXISTS sales_time ON sales(time);
- CREATE INDEX IF NOT EXISTS expenses_time ON expenses(time);`);
+ CREATE INDEX IF NOT EXISTS expenses_time ON expenses(time);
+ CREATE TABLE IF NOT EXISTS stock_movements(
+  id INTEGER PRIMARY KEY AUTOINCREMENT, operation_id TEXT UNIQUE,
+  code TEXT NOT NULL, name TEXT NOT NULL, time INTEGER NOT NULL,
+  kind TEXT NOT NULL CHECK(kind IN ('opening','add','receive','sale','return','writeoff','edit','archive','restore')),
+  quantity INTEGER NOT NULL, before_stock INTEGER NOT NULL, after_stock INTEGER NOT NULL,
+  unit_cost INTEGER NOT NULL, unit_price INTEGER NOT NULL, reason TEXT NOT NULL);
+ CREATE INDEX IF NOT EXISTS stock_movements_time ON stock_movements(time);
+ CREATE INDEX IF NOT EXISTS stock_movements_code ON stock_movements(code,id);
+ INSERT INTO stock_movements(operation_id,code,name,time,kind,quantity,before_stock,after_stock,unit_cost,unit_price,reason)
+ SELECT 'opening:'||code,code,name,CAST(strftime('%s','now') AS INTEGER)*1000,'opening',stock,0,stock,cost,price,'Oldingi versiyadan boshlang‘ich qoldiq'
+ FROM products p WHERE NOT EXISTS (SELECT 1 FROM stock_movements m WHERE m.code=p.code);`);
 }
 export function products(db: DB) {
   return db.getAllSync<Product>(
@@ -45,17 +56,32 @@ export function add(db: DB, p: Product) {
     ![p.price, p.cost, p.stock].every((x) => Number.isSafeInteger(x) && x >= 0)
   )
     throw Error("Nom, raqamli kod, narx va sonni tekshiring");
-  if (
-    !db.runSync(
-      "INSERT INTO products VALUES(?,?,?,?,?) ON CONFLICT(code) DO NOTHING",
-      p.code,
-      p.name.trim(),
-      p.price,
-      p.cost,
+  db.execSync("BEGIN IMMEDIATE");
+  try {
+    if (
+      !db.runSync(
+        "INSERT INTO products VALUES(?,?,?,?,?) ON CONFLICT(code) DO NOTHING",
+        p.code,
+        p.name.trim(),
+        p.price,
+        p.cost,
+        p.stock,
+      ).changes
+    )
+      throw Error("Bu kod avval kiritilgan");
+    recordMovement(
+      db,
+      { ...p, name: p.name.trim(), stock: 0 },
+      "add",
       p.stock,
-    ).changes
-  )
-    throw Error("Bu kod avval kiritilgan");
+      "Yangi mahsulot",
+      "add:" + p.code,
+    );
+    db.execSync("COMMIT");
+  } catch (e) {
+    db.execSync("ROLLBACK");
+    throw e;
+  }
 }
 export function sell(
   db: DB,
@@ -86,6 +112,14 @@ export function sell(
       )
         throw Error("Summa juda katta");
       db.runSync("UPDATE products SET stock=stock-? WHERE code=?", q, code);
+      recordMovement(
+        db,
+        p,
+        "sale",
+        -q,
+        "Savdo " + id,
+        "sale:" + id + ":" + code,
+      );
     }
     const subtotal = total;
     if (!Number.isSafeInteger(discount) || discount < 0 || discount > subtotal)
@@ -219,6 +253,14 @@ export function refund(
       code,
     );
     db.runSync("DELETE FROM archived_products WHERE code=?", code);
+    recordMovement(
+      db,
+      product,
+      "return",
+      quantity,
+      "Chek " + saleId,
+      "refund:" + id,
+    );
     db.execSync("COMMIT");
     return result;
   } catch (e) {
@@ -233,18 +275,43 @@ export function archivedProducts(db: DB) {
   );
 }
 export function archiveProduct(db: DB, code: string) {
-  const result = db.runSync(
-    "INSERT INTO archived_products(code,time) SELECT code,? FROM products WHERE code=? AND stock=0 ON CONFLICT(code) DO NOTHING",
-    Date.now(),
-    code,
-  );
-  if (!result.changes)
-    throw Error("Faqat qoldig‘i 0 bo‘lgan mavjud mahsulotni arxivlash mumkin");
+  db.execSync("BEGIN IMMEDIATE");
+  try {
+    const p = getProduct(db, code);
+    if (p.stock !== 0) throw Error("Avval qoldiqni hisobdan chiqaring");
+    if (
+      !db.runSync(
+        "INSERT INTO archived_products VALUES(?,?) ON CONFLICT(code) DO NOTHING",
+        code,
+        Date.now(),
+      ).changes
+    )
+      throw Error("Mahsulot avval arxivlangan");
+    recordMovement(db, p, "archive", 0, "Faol ro‘yxatdan chiqarildi");
+    db.execSync("COMMIT");
+  } catch (e) {
+    db.execSync("ROLLBACK");
+    throw e;
+  }
 }
 export function restoreProduct(db: DB, code: string) {
-  db.runSync("DELETE FROM archived_products WHERE code=?", code);
+  db.execSync("BEGIN IMMEDIATE");
+  try {
+    const p = getProduct(db, code);
+    if (db.runSync("DELETE FROM archived_products WHERE code=?", code).changes)
+      recordMovement(db, p, "restore", 0, "Arxivdan tiklandi");
+    db.execSync("COMMIT");
+  } catch (e) {
+    db.execSync("ROLLBACK");
+    throw e;
+  }
 }
-export function restock(db: DB, code: string, quantity: number) {
+export function restock(
+  db: DB,
+  code: string,
+  quantity: number,
+  operationId?: string,
+) {
   if (!Number.isSafeInteger(quantity) || quantity <= 0)
     throw Error("Kirim soni musbat butun son bo‘lishi kerak");
   db.execSync("BEGIN IMMEDIATE");
@@ -261,6 +328,14 @@ export function restock(db: DB, code: string, quantity: number) {
       code,
     );
     db.runSync("DELETE FROM archived_products WHERE code=?", code);
+    recordMovement(
+      db,
+      p,
+      "receive",
+      quantity,
+      "Omborga kirim",
+      operationId ? "receive:" + operationId : undefined,
+    );
     db.execSync("COMMIT");
   } catch (e) {
     db.execSync("ROLLBACK");
@@ -310,4 +385,171 @@ export function setSetting(db: DB, key: string, value: string) {
     key,
     value,
   );
+}
+
+export type MovementKind =
+  | "opening"
+  | "add"
+  | "receive"
+  | "sale"
+  | "return"
+  | "writeoff"
+  | "edit"
+  | "archive"
+  | "restore";
+export type StockMovement = {
+  id: number;
+  operation_id: string | null;
+  code: string;
+  name: string;
+  time: number;
+  kind: MovementKind;
+  quantity: number;
+  before_stock: number;
+  after_stock: number;
+  unit_cost: number;
+  unit_price: number;
+  reason: string;
+};
+function getProduct(db: DB, code: string) {
+  const [p] = db.getAllSync<Product>(
+    "SELECT * FROM products WHERE code=?",
+    code,
+  );
+  if (!p) throw Error("Mahsulot topilmadi");
+  return p;
+}
+function recordMovement(
+  db: DB,
+  p: Product,
+  kind: MovementKind,
+  delta: number,
+  reason: string,
+  operationId?: string,
+) {
+  const next = p.stock + delta;
+  if (!Number.isSafeInteger(delta) || !Number.isSafeInteger(next) || next < 0)
+    throw Error("Qoldiq noto‘g‘ri");
+  db.runSync(
+    "INSERT INTO stock_movements(operation_id,code,name,time,kind,quantity,before_stock,after_stock,unit_cost,unit_price,reason) VALUES(?,?,?,?,?,?,?,?,?,?,?)",
+    operationId ?? null,
+    p.code,
+    p.name,
+    Date.now(),
+    kind,
+    delta,
+    p.stock,
+    next,
+    p.cost,
+    p.price,
+    reason.trim(),
+  );
+}
+export function movements(db: DB) {
+  return db.getAllSync<StockMovement>(
+    "SELECT * FROM stock_movements ORDER BY time DESC,id DESC",
+  );
+}
+export function writeOff(
+  db: DB,
+  operationId: string,
+  code: string,
+  quantity: number,
+  reason: string,
+  archive = false,
+) {
+  if (
+    !operationId ||
+    !Number.isSafeInteger(quantity) ||
+    quantity <= 0 ||
+    !reason.trim() ||
+    reason.length > 200
+  )
+    throw Error("Miqdor va sababni tekshiring");
+  db.execSync("BEGIN IMMEDIATE");
+  try {
+    const p = getProduct(db, code);
+    if (quantity > p.stock || !Number.isSafeInteger(quantity * p.cost))
+      throw Error("Omborda yetarli qoldiq yo‘q");
+    if (archive && quantity !== p.stock)
+      throw Error("Arxivlash uchun barcha qoldiqni hisobdan chiqaring");
+    db.runSync(
+      "UPDATE products SET stock=stock-? WHERE code=?",
+      quantity,
+      code,
+    );
+    recordMovement(
+      db,
+      p,
+      "writeoff",
+      -quantity,
+      reason,
+      "writeoff:" + operationId,
+    );
+    if (archive) {
+      db.runSync(
+        "INSERT INTO archived_products VALUES(?,?) ON CONFLICT(code) DO NOTHING",
+        code,
+        Date.now(),
+      );
+      recordMovement(
+        db,
+        { ...p, stock: 0 },
+        "archive",
+        0,
+        "Qoldiq hisobdan chiqarilgach arxivlandi",
+        "archive:" + operationId,
+      );
+    }
+    db.execSync("COMMIT");
+  } catch (e) {
+    db.execSync("ROLLBACK");
+    throw e;
+  }
+}
+export function editProduct(
+  db: DB,
+  code: string,
+  changes: { name: string; price: number; cost: number },
+) {
+  if (
+    !changes.name.trim() ||
+    !Number.isSafeInteger(changes.price) ||
+    changes.price <= 0 ||
+    !Number.isSafeInteger(changes.cost) ||
+    changes.cost < 0
+  )
+    throw Error("Nom va narxlarni tekshiring");
+  db.execSync("BEGIN IMMEDIATE");
+  try {
+    const p = getProduct(db, code);
+    if (p.stock > 0 && p.cost !== changes.cost)
+      throw Error(
+        "Mavjud qoldiq tannarxini o‘zgartirib bo‘lmaydi. Qoldiq 0 bo‘lganda yangi tannarx kiriting.",
+      );
+    if (
+      p.name !== changes.name.trim() ||
+      p.cost !== changes.cost ||
+      p.price !== changes.price
+    ) {
+      db.runSync(
+        "UPDATE products SET name=?,price=?,cost=? WHERE code=?",
+        changes.name.trim(),
+        changes.price,
+        changes.cost,
+        code,
+      );
+      recordMovement(
+        db,
+        p,
+        "edit",
+        0,
+        `Nom: ${p.name} → ${changes.name.trim()}; sotish: ${p.price} → ${changes.price}; tannarx: ${p.cost} → ${changes.cost}`,
+      );
+    }
+    db.execSync("COMMIT");
+  } catch (e) {
+    db.execSync("ROLLBACK");
+    throw e;
+  }
 }

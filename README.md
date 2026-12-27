@@ -59,3 +59,13 @@ EAS so‘rasa loyiha konfiguratsiyasini tasdiqlang va APK tayyor bo‘lgach tele
 5. Chekda Bluetooth chop etish tugmasini bosing. Yuborish savdoni takrorlamaydi.
 
 Native printer moduli 384/576 dot ESC/POS raster rejimini qo‘llaydigan Bluetooth Classic SPP qurilmalariga mo‘ljallangan. BLE, USB va boshqa protokollar qo‘llab-quvvatlanmaydi. Qog‘oz chiqishini qurilmada tasdiqlash kerak. Android JavaScript bundling va modul autolinking tekshiruvlari native Kotlin APK kompilyatsiyasi va fizik printer sinovi o‘rnini bosmaydi. Chek fiskal emas.
+
+## 0.5 — Hisobdan chiqarish, ombor tarixi va zaxira
+
+1. **Ombor → Olib tashlash**: qoldig‘i 0 bo‘lsa mahsulot arxivlanadi. Qoldiq mavjud bo‘lsa miqdorni va sababni kiriting (buzilgan, muddati o‘tgan, yo‘qolgan yoki hisobni tuzatish). Barcha qoldiqni hisobdan chiqarish va arxivlash imkoniyati ham bor. Tasdiqlashdan oldin son va tannarx ko‘rsatiladi. Savatdagi mahsulot bilan mos kelmagan qoldiq o‘zgarishi bloklanadi. Miqdordan ortiq yoki takroriy operatsiya bajarilmaydi.
+2. Hisobdan chiqarilgan tannarx kunlik hisobotda zarar sifatida ajratiladi. Tushum va eski savdo cheklari o‘zgarmaydi. Qaytarilgan mahsulot omborga kirim qilinadi. Haqiqiy hisoblangan foyda = yalpi foyda - kiritilgan xarajatlar - hisobdan chiqarilgan mahsulot tannarxi. Soliq va yozilmagan xarajatlar hisobga olinmagan.
+3. **Tahrirlash**: mahsulot nomi va sotish narxini o‘zgartiring. Qoldiq mavjud bo‘lsa kelish narxi bloklangan; qoldiq 0 bo‘lganda yangi kelish narxini kiritish mumkin. Oldingi cheklar o‘zgarmaydi.
+4. **Ombor harakatlari tarixi**: yangi mahsulot, kirim, savdo, qaytarish, hisobdan chiqarish, tahrirlash, arxivlash va tiklash vaqt va qoldiq bilan saqlanadi. Eski versiyaning harakatlari qayta yaratilmaydi; uning joriy qoldig‘i boshlang‘ich yozuv bo‘lib saqlanadi.
+5. Ombor, harakatlar va kunlik hisobotni Excel ochadigan CSV faylga ulashing. **Sozlamalar → SQLite zaxira nusxasini saqlash** orqali bazaning alohida faylini o‘zingizga ishonchli joyga saqlang. Fayl tijoriy ma’lumotlarni o‘z ichiga oladi, boshqalarga yuborishda ehtiyot bo‘ling. Ilovada avtomatik tiklash va bulut sinkronizatsiyasi hali mavjud emas. PDF, Bluetooth va SQLite fayl ulashishni real Android telefonda tekshirish kerak.
+
+Sinash: 10 dona mahsulot qo‘shing (tannarx 9 000, sotuv 12 000). 3 dona soting, 2 donani buzilgan deb hisobdan chiqaring. Savdo tushumi 36 000, yalpi foyda 9 000, hisobdan chiqarish tannarxi 18 000, qoldiq 5 dona, xarajat bo‘lmasa hisoblangan foyda −9 000 bo‘ladi. Qayta ishga tushirganda tarix saqlanishi kerak.

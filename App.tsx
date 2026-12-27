@@ -23,6 +23,10 @@ import {
   refund,
   refunds,
   returnQuote,
+  movements,
+  writeOff,
+  editProduct,
+  type StockMovement,
   archivedProducts,
   archiveProduct,
   restoreProduct,
@@ -53,6 +57,8 @@ import {
   type PrinterConfig,
   type PrinterDevice,
 } from "./printer";
+import { reportsCsv, stockCsv, movementsCsv } from "./export-format";
+import { shareCsv, shareBackup } from "./data-export";
 const db = openDatabaseSync("tezkassa.db");
 initialize(db);
 const green = "#30765e",
@@ -166,7 +172,115 @@ export default function App() {
   const [incoming, setIncoming] = useState<Product>();
   const [incomingQty, setIncomingQty] = useState("");
   const incomingLock = useRef(false);
+  const incomingId = useRef("");
   const [showArchive, setShowArchive] = useState(false);
+  const [stockHistory, setStockHistory] = useState(() => movements(db));
+  const [historyFilter, setHistoryFilter] = useState("");
+  const [historyLimit, setHistoryLimit] = useState(50);
+  const [remove, setRemove] = useState<Product>();
+  const [removeQty, setRemoveQty] = useState("");
+  const [removeReason, setRemoveReason] = useState("");
+  const [removeArchive, setRemoveArchive] = useState(false);
+  const removeId = useRef("");
+  const removeLock = useRef(false);
+  const [editing, setEditing] = useState<Product>();
+  const [editForm, setEditForm] = useState({ name: "", price: "", cost: "" });
+  const editLock = useRef(false);
+  const [exportBusy, setExportBusy] = useState(false);
+  const exportLock = useRef(false);
+  async function runExport(action: () => Promise<void>) {
+    if (exportLock.current) return;
+    exportLock.current = true;
+    setExportBusy(true);
+    try {
+      await action();
+    } catch (e) {
+      Alert.alert(
+        "Fayl chiqarilmadi",
+        e instanceof Error ? e.message : String(e),
+      );
+    } finally {
+      exportLock.current = false;
+      setExportBusy(false);
+    }
+  }
+  function openRemove(p: Product) {
+    if (!p.stock) {
+      archive(p);
+      return;
+    }
+    removeLock.current = false;
+    removeId.current = newId();
+    setRemoveQty("");
+    setRemoveReason("");
+    setRemoveArchive(false);
+    setRemove(p);
+  }
+  function saveRemoval() {
+    if (!remove || removeLock.current) return;
+    const p = remove;
+    const qty = Number(removeQty);
+    const reason = removeReason.trim();
+    const archiveAll = removeArchive;
+    const id = removeId.current;
+    if (
+      !/^\d+$/.test(removeQty) ||
+      !Number.isSafeInteger(qty) ||
+      qty <= 0 ||
+      qty > p.stock ||
+      !reason ||
+      (archiveAll && qty !== p.stock)
+    ) {
+      Alert.alert("Tekshiring", "To‘g‘ri miqdor va sababni kiriting.");
+      return;
+    }
+    Alert.alert(
+      "Hisobdan chiqarish",
+      qty +
+        " dona " +
+        p.name +
+        " · tannarx " +
+        money(qty * p.cost) +
+        (archiveAll ? " · mahsulot arxivlanadi." : ""),
+      [
+        { text: "Bekor qilish", style: "cancel" },
+        {
+          text: "Tasdiqlash",
+          style: "destructive",
+          onPress: () => {
+            if (removeLock.current) return;
+            removeLock.current = true;
+            try {
+              if (
+                (current.current.basket[p.code] ?? 0) > p.stock - qty ||
+                (archiveAll && current.current.basket[p.code])
+              )
+                throw Error(
+                  "Avval mahsulotni kassadagi savatdan olib tashlang",
+                );
+              writeOff(db, id, p.code, qty, reason, archiveAll);
+              setRemove(undefined);
+              refresh();
+            } catch (e) {
+              removeLock.current = false;
+              Alert.alert("Saqlanmadi", String(e));
+            }
+          },
+        },
+      ],
+    );
+  }
+  function openEdit(p: Product) {
+    editLock.current = false;
+    setEditForm({ name: p.name, price: String(p.price), cost: String(p.cost) });
+    setEditing(p);
+  }
+  function openHistory(code = "") {
+    setHistoryFilter(code);
+    setHistoryLimit(50);
+    navigate("Ombor tarixi");
+  }
+
   const [devices, setDevices] = useState<PrinterDevice[]>([]);
   const [printer, setPrinter] = useState<PrinterConfig | undefined>(() => {
     try {
@@ -269,6 +383,7 @@ export default function App() {
     setReturns(refunds(db));
     setArchived(archivedProducts(db));
     setExpenseList(expenses(db));
+    setStockHistory(movements(db));
   }
   function change(p: Product, n: number) {
     attempt(() => update(changeQuantity(current.current, p, n)));
@@ -434,9 +549,32 @@ export default function App() {
       printLock.current = false;
     }
   }
-  const dates = dailyReports(sales, returns, expenseList);
+  const dates = dailyReports(
+    sales,
+    returns,
+    expenseList,
+    storeDate(Date.now()),
+    stockHistory,
+  );
   const report = dates.find((d) => d.date === reportDate) ?? dates[0];
   const inv = inventorySummary(items);
+  const movementLabels: Record<StockMovement["kind"], string> = {
+    opening: "Boshlang‘ich qoldiq",
+    add: "Yangi mahsulot",
+    receive: "Kirim",
+    sale: "Savdo",
+    return: "Qaytarish",
+    writeoff: "Hisobdan chiqarish",
+    edit: "Tahrirlash",
+    archive: "Arxivlash",
+    restore: "Tiklash",
+  };
+  const filteredHistory = stockHistory.filter(
+    (m) =>
+      m.code.includes(historyFilter) ||
+      m.name.toLowerCase().includes(historyFilter.toLowerCase()),
+  );
+
   function archive(p: Product) {
     Alert.alert(
       "Mahsulotni arxivlash",
@@ -686,8 +824,27 @@ export default function App() {
                   <Text style={{ color: "white" }}>
                     Sotish qiymati: {money(inv.retail)}
                   </Text>
+                  <Text style={{ color: "white" }}>
+                    Qoldiqning taxminiy yalpi foydasi:{" "}
+                    {money(inv.retail - inv.cost)}
+                  </Text>
                 </View>
                 <Button title="+ Yangi mahsulot" onPress={() => addForm()} />
+                <Button
+                  tone="light"
+                  title="Ombor harakatlari tarixi"
+                  onPress={() => openHistory()}
+                />
+                <Button
+                  tone="neutral"
+                  title="Omborni CSV faylga chiqarish"
+                  disabled={exportBusy}
+                  onPress={() =>
+                    runExport(() =>
+                      shareCsv("TEZKASSA-ombor.csv", stockCsv(items, archived)),
+                    )
+                  }
+                />
                 <TextInput
                   style={s.input}
                   placeholder="Nom yoki shtrix-kod"
@@ -696,7 +853,17 @@ export default function App() {
                 />
                 <View style={s.list}>
                   {filtered.map((p) => (
-                    <View key={p.code} style={s.listRow}>
+                    <View
+                      key={p.code}
+                      style={[
+                        s.listRow,
+                        {
+                          flexDirection: "column",
+                          alignItems: "stretch",
+                          gap: 10,
+                        },
+                      ]}
+                    >
                       <View style={{ flex: 1, gap: 4 }}>
                         <Text style={s.bold}>{p.name}</Text>
                         <Text style={s.caption}>
@@ -724,25 +891,43 @@ export default function App() {
                               : "Mavjud"}
                         </Text>
                       </View>
-                      <View style={{ gap: 6 }}>
+                      <View
+                        style={{
+                          gap: 6,
+                          flexDirection: "row",
+                          flexWrap: "wrap",
+                        }}
+                      >
                         <Button
                           small
                           tone="light"
                           title="+ Kirim"
                           onPress={() => {
                             incomingLock.current = false;
+                            incomingId.current = newId();
                             setIncomingQty("");
                             setIncoming(p);
                           }}
                         />
-                        {p.stock === 0 ? (
-                          <Button
-                            small
-                            tone="danger"
-                            title="Arxivlash"
-                            onPress={() => archive(p)}
-                          />
-                        ) : (
+                        <Button
+                          small
+                          tone="neutral"
+                          title="Tahrirlash"
+                          onPress={() => openEdit(p)}
+                        />
+                        <Button
+                          small
+                          tone="danger"
+                          title="Olib tashlash"
+                          onPress={() => openRemove(p)}
+                        />
+                        <Button
+                          small
+                          tone="light"
+                          title="Tarix"
+                          onPress={() => openHistory(p.code)}
+                        />
+                        {p.stock > 0 && (
                           <Button
                             small
                             title="+ Savat"
@@ -801,6 +986,77 @@ export default function App() {
                 )}
               </>
             )}
+            {page === "Ombor tarixi" && (
+              <>
+                <Button
+                  tone="light"
+                  title="‹ Omborga qaytish"
+                  onPress={() => navigate("Ombor")}
+                />
+                <TextInput
+                  style={s.input}
+                  placeholder="Mahsulot nomi yoki kodi"
+                  value={historyFilter}
+                  onChangeText={(v) => {
+                    setHistoryFilter(v);
+                    setHistoryLimit(50);
+                  }}
+                />
+                <Button
+                  tone="neutral"
+                  title="Harakatlarni CSV faylga chiqarish"
+                  disabled={exportBusy}
+                  onPress={() =>
+                    runExport(() =>
+                      shareCsv(
+                        "TEZKASSA-harakatlar.csv",
+                        movementsCsv(filteredHistory),
+                      ),
+                    )
+                  }
+                />
+                <Text style={s.caption}>
+                  {filteredHistory.length} ta yozuv. Eski versiyadagi qoldiq
+                  boshlang‘ich yozuv sifatida kiritilgan.
+                </Text>
+                {filteredHistory.slice(0, historyLimit).map((m) => (
+                  <View key={m.id} style={s.list}>
+                    <View style={s.row}>
+                      <Text style={[s.bold, { flex: 1 }]}>{m.name}</Text>
+                      <Text
+                        style={{
+                          fontWeight: "800",
+                          color: m.quantity < 0 ? "#a34332" : green,
+                        }}
+                      >
+                        {m.quantity > 0 ? "+" : ""}
+                        {m.quantity}
+                      </Text>
+                    </View>
+                    <Text style={s.caption}>
+                      {movementLabels[m.kind]} · {m.code} · {m.before_stock} →{" "}
+                      {m.after_stock} dona
+                    </Text>
+                    <Text style={s.caption}>{m.reason}</Text>
+                    <Text style={s.caption}>
+                      {new Date(m.time).toLocaleString("uz-UZ", {
+                        timeZone: "Asia/Tashkent",
+                      })}
+                    </Text>
+                  </View>
+                ))}
+                {filteredHistory.length > historyLimit && (
+                  <Button
+                    tone="light"
+                    title="Yana ko‘rsatish"
+                    onPress={() => setHistoryLimit((n) => n + 50)}
+                  />
+                )}
+                {!filteredHistory.length && (
+                  <Text style={s.caption}>Harakatlar topilmadi.</Text>
+                )}
+              </>
+            )}
             {page === "Hisobot" && (
               <>
                 <View style={s.row}>
@@ -845,8 +1101,8 @@ export default function App() {
                     Yalpi foyda {money(report.gross)}
                   </Text>
                   <Text style={{ color: "#b8dacf", fontSize: 12 }}>
-                    Kiritilgan xarajatlardan keyin. Soliq va yozilmagan
-                    xarajatlar hisobga olinmagan.
+                    Kiritilgan xarajatlar va hisobdan chiqarilgan qoldiqdan
+                    keyin. Soliq va yozilmagan xarajatlar hisobga olinmagan.
                   </Text>
                 </View>
                 <View style={s.list}>
@@ -855,6 +1111,7 @@ export default function App() {
                     ["Sotilgan mahsulot tannarxi", report.cost],
                     ["Yalpi foyda", report.gross],
                     ["Kiritilgan xarajatlar", report.expense],
+                    ["Hisobdan chiqarilgan qoldiq tannarxi", report.loss],
                     ["Hisoblangan foyda", report.net],
                   ].map(([label, value]) => (
                     <View key={label} style={s.row}>
@@ -892,6 +1149,19 @@ export default function App() {
                     onPress={() => navigate("Ombor")}
                   />
                 </View>
+                <Button
+                  tone="light"
+                  title="Kunlik hisobotlarni CSV faylga chiqarish"
+                  disabled={exportBusy}
+                  onPress={() =>
+                    runExport(() =>
+                      shareCsv(
+                        "TEZKASSA-kunlik-hisobot.csv",
+                        reportsCsv(dates),
+                      ),
+                    )
+                  }
+                />
                 <Text style={s.bold}>Savdo tarixi · {report.date}</Text>
                 {report.sales.map((r) => (
                   <Pressable
@@ -1079,6 +1349,19 @@ export default function App() {
                 </View>
                 <View style={s.list}>
                   <Text style={s.bold}>Ma’lumotlar</Text>
+                  <Button
+                    title={
+                      exportBusy
+                        ? "Tayyorlanmoqda…"
+                        : "SQLite zaxira nusxasini saqlash"
+                    }
+                    disabled={exportBusy}
+                    onPress={() => runExport(() => shareBackup(db))}
+                  />
+                  <Text style={s.caption}>
+                    Zaxira faylini o‘zingiz ishonadigan joyga saqlang. Ilova
+                    orqali avtomatik tiklash hali mavjud emas.
+                  </Text>
                   <Text style={s.caption}>
                     Kunlik savdolar, qaytarishlar va ombor ushbu telefondagi
                     SQLite bazasida saqlanadi. Ilovani o‘chirish yoki
@@ -1144,6 +1427,139 @@ export default function App() {
             ))}
           </View>
         </KeyboardAvoidingView>
+        <Sheet visible={!!remove} onClose={() => setRemove(undefined)}>
+          {remove && (
+            <>
+              <Text style={s.title}>Mahsulotni olib tashlash</Text>
+              <Text style={s.bold}>{remove.name}</Text>
+              <Text style={s.caption}>Omborda {remove.stock} dona mavjud.</Text>
+              <TextInput
+                style={s.input}
+                value={removeQty}
+                keyboardType="number-pad"
+                placeholder="Hisobdan chiqariladigan dona"
+                onChangeText={(v) => {
+                  setRemoveQty(v);
+                  setRemoveArchive(false);
+                }}
+              />
+              <Button
+                tone="light"
+                title="Barcha qoldiqni hisobdan chiqarish va arxivlash"
+                onPress={() => {
+                  setRemoveQty(String(remove.stock));
+                  setRemoveArchive(true);
+                }}
+              />
+              {removeArchive && (
+                <Text style={{ color: "#a34332", fontSize: 13 }}>
+                  Barcha qoldiq chiqarilib, mahsulot faol ro‘yxatdan olinadi.
+                </Text>
+              )}
+              <Text style={s.caption}>Sababi</Text>
+              <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 6 }}>
+                {[
+                  "Buzilgan",
+                  "Muddati o‘tgan",
+                  "Yo‘qolgan",
+                  "Hisobni tuzatish",
+                ].map((reason) => (
+                  <Button
+                    key={reason}
+                    small
+                    tone={removeReason === reason ? "green" : "light"}
+                    title={reason}
+                    onPress={() => setRemoveReason(reason)}
+                  />
+                ))}
+              </View>
+              <TextInput
+                style={s.input}
+                maxLength={200}
+                placeholder="Sababni yozing"
+                value={removeReason}
+                onChangeText={setRemoveReason}
+              />
+              <Text style={s.bold}>
+                Hisobdan chiqadigan tannarx:{" "}
+                {money(
+                  Number.isSafeInteger(Number(removeQty)) &&
+                    Number(removeQty) >= 0 &&
+                    Number(removeQty) <= remove.stock
+                    ? Number(removeQty) * remove.cost
+                    : 0,
+                )}
+              </Text>
+              <Text style={s.caption}>
+                Bu savdo hisoblanmaydi. Tannarx kunlik hisobotda alohida zarar
+                sifatida ko‘rinadi.
+              </Text>
+              <Button
+                tone="danger"
+                title="Hisobdan chiqarish"
+                onPress={saveRemoval}
+              />
+            </>
+          )}
+        </Sheet>
+        <Sheet visible={!!editing} onClose={() => setEditing(undefined)}>
+          {editing && (
+            <>
+              <Text style={s.title}>Mahsulotni tahrirlash</Text>
+              <Text style={s.caption}>Shtrix-kod: {editing.code}</Text>
+              <Text style={s.caption}>Nomi</Text>
+              <TextInput
+                style={s.input}
+                value={editForm.name}
+                onChangeText={(name) => setEditForm((v) => ({ ...v, name }))}
+              />
+              <Text style={s.caption}>Sotish narxi</Text>
+              <TextInput
+                style={s.input}
+                keyboardType="number-pad"
+                value={editForm.price}
+                onChangeText={(price) => setEditForm((v) => ({ ...v, price }))}
+              />
+              <Text style={s.caption}>
+                Kelish narxi{" "}
+                {editing.stock ? "(qoldiq 0 bo‘lganda tahrirlanadi)" : ""}
+              </Text>
+              <TextInput
+                style={s.input}
+                keyboardType="number-pad"
+                editable={editing.stock === 0}
+                value={editForm.cost}
+                onChangeText={(cost) => setEditForm((v) => ({ ...v, cost }))}
+              />
+              <Text style={s.caption}>
+                Eski savdo cheklaridagi narxlar saqlanadi.
+              </Text>
+              <Button
+                title="O‘zgarishlarni saqlash"
+                onPress={() => {
+                  if (editLock.current) return;
+                  editLock.current = true;
+                  try {
+                    if (current.current.basket[editing.code])
+                      throw Error("Avval mahsulotni savatdan olib tashlang");
+                    if (!editForm.cost.trim() || !editForm.price.trim())
+                      throw Error("Narxlar kerak");
+                    editProduct(db, editing.code, {
+                      name: editForm.name,
+                      price: parseMoney(editForm.price),
+                      cost: parseMoney(editForm.cost),
+                    });
+                    setEditing(undefined);
+                    refresh();
+                  } catch (e) {
+                    editLock.current = false;
+                    Alert.alert("Saqlanmadi", String(e));
+                  }
+                }}
+              />
+            </>
+          )}
+        </Sheet>
         <Sheet visible={expenseOpen} onClose={() => setExpenseOpen(false)}>
           <Text style={s.title}>Bugungi xarajat</Text>
           <Text style={s.caption}>{storeDate(Date.now())}</Text>
@@ -1205,7 +1621,12 @@ export default function App() {
                   if (incomingLock.current) return;
                   incomingLock.current = true;
                   try {
-                    restock(db, incoming.code, parseMoney(incomingQty));
+                    restock(
+                      db,
+                      incoming.code,
+                      parseMoney(incomingQty),
+                      incomingId.current,
+                    );
                     setIncoming(undefined);
                     refresh();
                   } catch (e) {

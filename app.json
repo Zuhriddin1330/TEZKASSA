@@ -2,7 +2,7 @@
   "expo": {
     "name": "TEZKASSA",
     "slug": "tezkassa",
-    "version": "0.4.0",
+    "version": "0.5.0",
     "orientation": "portrait",
     "android": {
       "package": "uz.tezkassa.app"

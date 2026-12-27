@@ -172,3 +172,81 @@ fs.rmSync(file, { force: true });
 console.log(
   "OK: archive, stock receipt, settings, Tashkent daily reports, expenses and migration persistence",
 );
+const { movements, writeOff, editProduct } = await import("./ledger.ts");
+const { csv, reportsCsv, stockCsv, movementsCsv } =
+  await import("./export-format.ts");
+// A partial write-off never becomes a sale, and its cost is a separate loss.
+const beforeSales = db.getAllSync("select * from sales").length;
+const beforeStock = products(db).find((p) => p.code === "001").stock;
+assert.throws(() =>
+  writeOff(db, "too-many", "001", beforeStock + 1, "Buzilgan"),
+);
+assert.throws(() => writeOff(db, "empty-reason", "001", 1, " "));
+assert.throws(() =>
+  writeOff(db, "partial-archive", "001", 1, "Yo‘qolgan", true),
+);
+writeOff(db, "loss-1", "001", 2, "Buzilgan");
+assert.equal(products(db).find((p) => p.code === "001").stock, beforeStock - 2);
+assert.throws(() => writeOff(db, "loss-1", "001", 1, "Takror"));
+assert.equal(products(db).find((p) => p.code === "001").stock, beforeStock - 2);
+assert.equal(db.getAllSync("select * from sales").length, beforeSales);
+const loss = movements(db).find((m) => m.operation_id === "writeoff:loss-1");
+assert.deepEqual(
+  [
+    loss.quantity,
+    loss.before_stock,
+    loss.after_stock,
+    loss.unit_cost,
+    loss.reason,
+  ],
+  [-2, beforeStock, beforeStock - 2, 9000, "Buzilgan"],
+);
+const reportWithLoss = dailyReports(
+  [{ ...r, time: dayOne }],
+  [],
+  [{ id: "test", time: dayOne, name: "Elektr", amount: 1000 }],
+  "2026-12-27",
+  [{ ...loss, time: dayOne }],
+);
+assert.deepEqual(
+  [reportWithLoss[0].gross, reportWithLoss[0].loss, reportWithLoss[0].net],
+  [9000, 18000, -10000],
+);
+const bread = products(db).find((p) => p.code === "002");
+writeOff(db, "all", "002", bread.stock, "Muddati o‘tgan", true);
+assert.ok(!products(db).some((p) => p.code === "002"));
+assert.ok(archivedProducts(db).some((p) => p.code === "002" && p.stock === 0));
+assert.throws(() => sell(db, "archived-sale", { "002": 1 }, 5000));
+restoreProduct(db, "002");
+editProduct(db, "002", { name: "Yangi non", price: 7000, cost: 5000 });
+restock(db, "002", 4, "restock-1");
+assert.throws(() => restock(db, "002", 4, "restock-1"));
+assert.equal(products(db).find((p) => p.code === "002").stock, 4);
+assert.throws(() =>
+  editProduct(db, "002", { name: "Bad", price: 8000, cost: 6000 }),
+);
+assert.equal(products(db).find((p) => p.code === "002").price, 7000);
+assert.equal(
+  JSON.parse(
+    db.getAllSync("SELECT receipt FROM sales WHERE id='non-sale'")[0].receipt,
+  ).lines[0].price,
+  5000,
+);
+const breadMoves = movements(db).filter((m) => m.code === "002");
+for (let i = 0; i < breadMoves.length - 1; i++)
+  assert.equal(breadMoves[i].before_stock, breadMoves[i + 1].after_stock);
+assert.ok(movements(db).some((m) => m.kind === "sale"));
+assert.ok(movements(db).some((m) => m.kind === "return"));
+assert.ok(movements(db).some((m) => m.kind === "edit"));
+const moveCount = movements(db).length;
+initialize(db);
+assert.equal(movements(db).length, moveCount);
+assert.ok(
+  csv([["=1+1", "A,B", 'A"B', -3]]).includes('"\'=1+1","A,B","A""B","-3"'),
+);
+assert.ok(reportsCsv(reportWithLoss).includes("18000"));
+assert.ok(stockCsv(products(db), archivedProducts(db)).includes("Yangi non"));
+assert.ok(movementsCsv(movements(db)).includes("Buzilgan"));
+console.log(
+  "OK: write-off, archive, loss accounting, stock audit, price history, CSV safety, duplicate protection",
+);
