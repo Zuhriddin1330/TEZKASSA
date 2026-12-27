@@ -148,6 +148,9 @@ export default function App() {
   }
   const [form, setForm] = useState(blank);
   const [adding, setAdding] = useState(false);
+  const [formCamera, setFormCamera] = useState(false);
+  const formScanLock = useRef(true);
+  const formScanRequest = useRef(0);
   const [scanAdd, setScanAdd] = useState(false);
   const [camera, setCamera] = useState(false);
   const [armed, setArmed] = useState(false);
@@ -207,8 +210,62 @@ export default function App() {
     Keyboard.dismiss();
     setPage(tab);
   }
+  function closeFormScanner() {
+    formScanRequest.current++;
+    formScanLock.current = true;
+    setFormCamera(false);
+  }
+  function closeProductForm() {
+    closeFormScanner();
+    setAdding(false);
+    Keyboard.dismiss();
+  }
+  async function openFormScanner() {
+    closeScanner();
+    Keyboard.dismiss();
+    const generation = ++formScanRequest.current;
+    try {
+      const granted = permission?.granted || (await request()).granted;
+      if (generation !== formScanRequest.current) return;
+      if (!granted) {
+        Alert.alert(
+          "Kamera ruxsati kerak",
+          "Shtrix-kodni qo‘lda ham kiritishingiz mumkin.",
+        );
+        return;
+      }
+      formScanLock.current = false;
+      setFormCamera(true);
+    } catch {
+      if (generation === formScanRequest.current)
+        Alert.alert("Kamera ochilmadi", "Shtrix-kodni qo‘lda kiriting.");
+    }
+  }
+  function scannedFormCode(data: string) {
+    if (formScanLock.current) return;
+    closeFormScanner();
+    if (!/^\d{1,32}$/.test(data)) {
+      Alert.alert(
+        "Shtrix-kod yaroqsiz",
+        "Raqamli shtrix-kodni skanerlang yoki qo‘lda kiriting.",
+      );
+      return;
+    }
+    setForm((prev) => ({ ...prev, code: data }));
+    const existing = products(db).find((p) => p.code === data);
+    if (existing) {
+      Alert.alert(
+        "Mahsulot omborda mavjud",
+        existing.name +
+          " · " +
+          existing.stock +
+          " dona. Takroriy mahsulot saqlanmaydi.",
+      );
+    }
+  }
   function addForm(code = "", fromScan = false) {
     closeScanner();
+    closeFormScanner();
     setForm({ ...blank, code });
     setScanAdd(fromScan);
     setAdding(true);
@@ -642,8 +699,50 @@ export default function App() {
             ))}
           </View>
         </KeyboardAvoidingView>
-        <Sheet visible={adding} onClose={() => setAdding(false)}>
+        <Sheet visible={adding} onClose={closeProductForm}>
           <Text style={s.title}>Yangi mahsulot</Text>
+          {formCamera ? (
+            <>
+              <View style={s.camera}>
+                <CameraView
+                  style={StyleSheet.absoluteFill}
+                  barcodeScannerSettings={{
+                    barcodeTypes: [
+                      "ean13",
+                      "ean8",
+                      "upc_a",
+                      "upc_e",
+                      "code128",
+                    ],
+                  }}
+                  onBarcodeScanned={({ data }) => scannedFormCode(data)}
+                />
+                <View pointerEvents="none" style={s.scanFrame} />
+              </View>
+              <Text style={s.caption}>
+                Mahsulot shtrix-kodini ramkaga qarating.
+              </Text>
+              <Button
+                title="Skanerni yopish"
+                tone="neutral"
+                onPress={closeFormScanner}
+              />
+            </>
+          ) : (
+            <Button
+              title={
+                form.code
+                  ? "▥ Shtrix-kodni qayta skanerlash"
+                  : "▥ Shtrix-kodni skanerlash"
+              }
+              tone="light"
+              onPress={openFormScanner}
+            />
+          )}
+          <Text style={s.caption}>
+            Kod skanerlanganda avtomatik to‘ladi. Narx va sonni o‘zingiz
+            kiriting.
+          </Text>
           {(Object.keys(form) as (keyof typeof form)[]).map((k) => (
             <View key={k}>
               <Text style={s.caption}>{labels[k]}</Text>
@@ -651,7 +750,7 @@ export default function App() {
                 style={s.input}
                 keyboardType={k === "name" ? "default" : "number-pad"}
                 value={form[k]}
-                onChangeText={(v) => setForm({ ...form, [k]: v })}
+                onChangeText={(v) => setForm((prev) => ({ ...prev, [k]: v }))}
               />
             </View>
           ))}
@@ -673,7 +772,7 @@ export default function App() {
                 };
                 add(db, p);
                 refresh();
-                setAdding(false);
+                closeProductForm();
                 if (scanAdd && p.stock > 0) {
                   change(p, 1);
                   patch({ query: "" });
