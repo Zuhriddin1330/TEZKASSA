@@ -2,9 +2,19 @@
   "expo": {
     "name": "TEZKASSA",
     "slug": "tezkassa",
-    "version": "0.1.0",
+    "version": "0.3.0",
     "orientation": "portrait",
-    "android": { "package": "uz.tezkassa.app" },
-    "plugins": ["expo-sqlite", ["expo-camera", { "recordAudioAndroid": false }]]
+    "android": {
+      "package": "uz.tezkassa.app"
+    },
+    "plugins": [
+      "expo-sqlite",
+      [
+        "expo-camera",
+        {
+          "recordAudioAndroid": false
+        }
+      ]
+    ]
   }
 }
