@@ -430,3 +430,127 @@ assert.ok(
 console.log(
   "OK: expiry migration, separated batches, date validation, expired-sale guard, FEFO, refund, write-off, dashboard and test receipt",
 );
+
+// 0.8: exact GTIN lookup, isolated catalog cache, offline user-photo persistence.
+const {
+  gtin,
+  validatePhoto,
+  initializeCatalog,
+  localPhoto,
+  setProductPhoto,
+  catalogPhoto,
+  setCatalogPhoto,
+  displayedPhoto,
+  catalogImageUrl,
+} = await import("./photo-store.ts");
+const { base64Bytes, catalogProductImage, fetchCatalogPhoto } =
+  await import("./catalog-service.ts");
+const code08 = "3017620422003";
+assert.equal(gtin(code08), "03017620422003");
+assert.equal(gtin("001"), undefined);
+assert.equal(gtin("3017620422004"), undefined);
+assert.equal(gtin("00000000"), undefined);
+const png08 =
+  "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jD1sAAAAASUVORK5CYII=";
+assert.equal(validatePhoto(png08), png08);
+assert.throws(() => validatePhoto("data:text/html;base64,eA=="));
+assert.throws(() => validatePhoto("data:image/jpeg;base64,eA=="));
+const url08 =
+  "https://images.openfoodfacts.org/images/products/301/762/042/2003/front_en.1.200.jpg";
+assert.equal(catalogImageUrl(url08), url08);
+assert.equal(catalogImageUrl("https://evil.test/" + url08), undefined);
+assert.equal(
+  catalogImageUrl(
+    "https://images.openfoodfacts.org/images/products/../evil.jpg",
+  ),
+  undefined,
+);
+assert.equal(
+  catalogProductImage(code08, {
+    status: 1,
+    product: { code: code08, image_front_small_url: url08 },
+  }),
+  url08,
+);
+assert.equal(
+  catalogProductImage(code08, {
+    status: 1,
+    product: { code: "4006381333931", image_front_small_url: url08 },
+  }),
+  undefined,
+);
+assert.equal(base64Bytes(new Uint8Array([255, 216, 255, 0])), "/9j/AA==");
+const cache08 = adapt(new DatabaseSync(":memory:"));
+initializeCatalog(cache08);
+const file08 = "./photo-persistence-test.db";
+fs.rmSync(file08, { force: true });
+let shop08 = adapt(new DatabaseSync(file08));
+initialize(shop08);
+const prod08 = {
+  code: code08,
+  name: "Mahsulot",
+  stock: 4,
+  cost: 2000,
+  price: 3000,
+};
+assert.throws(() => add(shop08, prod08, "", "invalid photo"));
+assert.equal(products(shop08).length, 0);
+add(shop08, prod08, "", png08);
+setCatalogPhoto(cache08, code08, png08, url08);
+assert.equal(displayedPhoto(shop08, cache08, code08).source, "own");
+shop08.close();
+shop08 = adapt(new DatabaseSync(file08));
+initialize(shop08);
+assert.equal(localPhoto(shop08, code08).data, png08);
+assert.equal(products(shop08)[0].stock, 4);
+setProductPhoto(shop08, code08, null);
+assert.equal(displayedPhoto(shop08, cache08, code08).source, "off");
+setProductPhoto(shop08, code08, null, true);
+assert.equal(displayedPhoto(shop08, cache08, code08), undefined);
+assert.ok(catalogPhoto(cache08, code08));
+assert.equal(
+  shop08
+    .prepare("SELECT count(*) n FROM sqlite_master WHERE name='catalog_images'")
+    .get().n,
+  0,
+);
+assert.throws(() => setProductPhoto(shop08, "999", png08));
+sell(shop08, "photo-sale", { [code08]: 1 }, 3000);
+assert.equal(products(shop08)[0].stock, 3);
+assert.equal(localPhoto(shop08, code08).hide_catalog, 1);
+shop08.close();
+cache08.close();
+fs.rmSync(file08, { force: true });
+let calls08 = [];
+const fakeFetch08 = async (url, options) => {
+  calls08.push([url, options]);
+  return calls08.length === 1
+    ? new Response(
+        JSON.stringify({
+          status: 1,
+          product: { code: code08, image_front_small_url: url08 },
+        }),
+        { status: 200 },
+      )
+    : new Response(Buffer.from(png08.split(",")[1], "base64"), { status: 200 });
+};
+const result08 = await fetchCatalogPhoto(
+  code08,
+  new AbortController().signal,
+  fakeFetch08,
+);
+assert.equal(result08.data, png08);
+assert.equal(calls08.length, 2);
+assert.ok(
+  calls08[0][0].includes(code08) &&
+    calls08[0][1].headers["User-Agent"].includes("TEZKASSA"),
+);
+assert.equal(
+  await fetchCatalogPhoto("001", new AbortController().signal, () => {
+    throw Error("No network for local code");
+  }),
+  undefined,
+);
+console.log(
+  "OK: GTIN, source restrictions, offline image persistence, photo override/hide, catalog isolation, mocked online lookup",
+);

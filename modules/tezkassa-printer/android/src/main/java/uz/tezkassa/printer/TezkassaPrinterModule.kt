@@ -1,8 +1,10 @@
 package uz.tezkassa.printer
 
+import android.bluetooth.BluetoothDevice
 import android.bluetooth.BluetoothManager
 import android.bluetooth.BluetoothSocket
 import android.content.Context
+import android.os.SystemClock
 import android.graphics.Bitmap
 import android.graphics.Canvas
 import android.graphics.Color
@@ -12,6 +14,7 @@ import android.text.TextPaint
 import expo.modules.kotlin.modules.Module
 import expo.modules.kotlin.modules.ModuleDefinition
 import java.io.OutputStream
+import java.io.IOException
 import java.util.UUID
 import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
@@ -26,21 +29,38 @@ class TezkassaPrinterModule : Module() {
     try {
       val a = adapter()
       check(a.isEnabled) { "Bluetooth yoqilmagan" }
-      val device = a.bondedDevices.firstOrNull { it.address == address } ?: error("Avval Android sozlamalarida printerni juftlang")
-      val s = device.createRfcommSocketToServiceRecord(UUID.fromString("00001101-0000-1000-8000-00805F9B34FB"))
+      val device = a.bondedDevices.firstOrNull { it.address == address }
+        ?: error("Avval Android sozlamalarida printerni juftlang")
+      check(device.type != BluetoothDevice.DEVICE_TYPE_LE) { "Bu BLE qurilma. Bluetooth Classic SPP printer kerak." }
+      val uuid = UUID.fromString("00001101-0000-1000-8000-00805F9B34FB")
       val timer = Executors.newSingleThreadScheduledExecutor()
-      val timeout = timer.schedule({ runCatching { s.close() } }, 25, TimeUnit.SECONDS)
-      try {
-        s.connect()
-        return block(s)
-      } finally {
-        timeout.cancel(false)
-        timer.shutdownNow()
-        runCatching { s.close() }
+      val deadline = SystemClock.elapsedRealtime() + 28000L
+      fun connect(secure: Boolean, limit: Long): BluetoothSocket {
+        val remaining = deadline - SystemClock.elapsedRealtime()
+        if (remaining <= 0) throw IOException("Bluetooth vaqti tugadi")
+        val candidate = if (secure) device.createRfcommSocketToServiceRecord(uuid)
+          else device.createInsecureRfcommSocketToServiceRecord(uuid)
+        val attemptTimeout = timer.schedule({ runCatching { candidate.close() } }, minOf(limit,remaining), TimeUnit.MILLISECONDS)
+        try {
+          candidate.connect()
+          return candidate
+        } catch (e: Exception) {
+          runCatching { candidate.close() }
+          throw e
+        } finally { attemptTimeout.cancel(false) }
       }
-    } finally {
-      socketBusy.set(false)
-    }
+      try {
+        // Some paired Classic SPP printers only expose the insecure RFCOMM channel.
+        // Retry only the connection, NEVER a partially sent receipt.
+        val s = try { connect(true, 9000L) } catch (_: IOException) { connect(false, 19000L) }
+        try {
+          val remaining = deadline - SystemClock.elapsedRealtime()
+          if (remaining <= 0) throw IOException("Bluetooth vaqti tugadi")
+          val timeout = timer.schedule({ runCatching { s.close() } }, remaining, TimeUnit.MILLISECONDS)
+          try { return block(s) } finally { timeout.cancel(false) }
+        } finally { runCatching { s.close() } }
+      } finally { timer.shutdownNow() }
+    } finally { socketBusy.set(false) }
   }
 
   // Raster bands avoid relying on printer code pages for Uzbek product names.
@@ -101,7 +121,9 @@ class TezkassaPrinterModule : Module() {
     AsyncFunction("paired") {
       val a = adapter()
       check(a.isEnabled) { "Bluetooth yoqilmagan" }
-      a.bondedDevices.map { mapOf("name" to (it.name ?: "Bluetooth"), "address" to it.address) }.sortedBy { it["name"] }
+      a.bondedDevices.filter { it.type != BluetoothDevice.DEVICE_TYPE_LE }
+        .map { mapOf("name" to (it.name ?: "Bluetooth"), "address" to it.address) }
+        .sortedBy { it["name"] }
     }
     AsyncFunction("connect") { address: String ->
       socket(address) { true }

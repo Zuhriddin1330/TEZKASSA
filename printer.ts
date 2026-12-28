@@ -47,7 +47,8 @@ export async function pairedPrinters(signal?: AbortSignal) {
   return (await ready(signal)).paired();
 }
 export async function checkPrinter(p: PrinterConfig, signal?: AbortSignal) {
-  await (await ready(signal)).connect(p.address);
+  if (!(await (await ready(signal)).connect(p.address)))
+    throw Error("Bluetooth ulanishi muvaffaqiyatsiz");
 }
 export async function testPrinter(p: PrinterConfig, signal?: AbortSignal) {
   await (
@@ -85,5 +86,6 @@ export async function printBluetooth(
     "Xaridingiz uchun rahmat!",
     "Ichki chek kodi",
   ].join("\n");
-  await (await ready(signal)).print(p.address, text, rows, p.width);
+  if (!(await (await ready(signal)).print(p.address, text, rows, p.width)))
+    throw Error("Printer chekni qabul qilmadi");
 }

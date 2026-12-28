@@ -11,6 +11,9 @@ import {
   Modal,
   Keyboard,
   BackHandler,
+  AppState,
+  Linking,
+  Switch,
 } from "react-native";
 import { SafeAreaProvider, SafeAreaView } from "react-native-safe-area-context";
 import { CameraView, useCameraPermissions } from "expo-camera";
@@ -75,8 +78,22 @@ import {
 } from "./printer";
 import { reportsCsv, stockCsv, movementsCsv } from "./export-format";
 import { shareCsv, shareBackup } from "./data-export";
+import {
+  initializeCatalog,
+  localPhoto,
+  catalogPhoto,
+  setCatalogPhoto,
+  displayedPhoto,
+  setProductPhoto,
+  gtin,
+} from "./photo-store";
+import { fetchCatalogPhoto } from "./catalog-service";
+import { ProductThumb, PhotoPreview, chooseProductPhoto } from "./photo-ui";
 const db = openDatabaseSync("tezkassa.db");
 initialize(db);
+const catalogDb = openDatabaseSync("tezkassa-catalog-images.db");
+initializeCatalog(catalogDb);
+const readPhoto = (code: string) => displayedPhoto(db, catalogDb, code);
 const green = "#087F5B",
   ink = "#1b3031",
   muted = "#62706f";
@@ -186,6 +203,157 @@ export default function App() {
   const [sales, setSales] = useState(history);
   const [returns, setReturns] = useState(() => refunds(db));
   const [page, setPage] = useState("Kassa");
+  const [photoRevision, setPhotoRevision] = useState(0);
+  const [catalogAuto, setCatalogAuto] = useState(
+    () => getSetting(db, "catalogAuto") !== "off",
+  );
+  const catalogAutoRef = useRef(catalogAuto);
+  const [photoMessages, setPhotoMessages] = useState<Record<string, string>>(
+    {},
+  );
+  const lookupPending = useRef(new Set<string>());
+  const lastLookup = useRef(0);
+  const lookupChain = useRef<Promise<void>>(Promise.resolve());
+  const noImageUntil = useRef(new Map<string, number>());
+  const [lastScanned, setLastScanned] = useState("");
+  const [photoTarget, setPhotoTarget] = useState<Product>();
+  const [photoDraft, setPhotoDraft] = useState<string | undefined>();
+  const [photoHidden, setPhotoHidden] = useState(false);
+  const [formPhoto, setFormPhoto] = useState<{ code: string; data: string }>();
+  const [photoPickBusy, setPhotoPickBusy] = useState(false);
+  const photoPickLock = useRef(false);
+  const photoJob = useRef(0);
+  const [stockLimit, setStockLimit] = useState(40);
+  const [searchLimit, setSearchLimit] = useState(30);
+  const [expiryLimit, setExpiryLimit] = useState(40);
+  function photoMessage(code: string, message: string) {
+    setPhotoMessages((old) => ({ ...old, [code]: message }));
+  }
+  function lookupPhoto(code: string, manual = false) {
+    if (!manual && !catalogAuto) return;
+    const key = gtin(code);
+    if (!key) {
+      if (manual)
+        photoMessage(
+          code,
+          "Mahalliy kod. Kamera yoki galereyadan rasm qo‘shing.",
+        );
+      return;
+    }
+    const own = localPhoto(db, code);
+    if (!manual && (own?.data || own?.hide_catalog)) return;
+    if (catalogPhoto(catalogDb, code)) {
+      photoMessage(code, "Katalog rasmi mavjud.");
+      return;
+    }
+    if (!manual && (noImageUntil.current.get(key) ?? 0) > Date.now()) return;
+    if (lookupPending.current.has(key)) return;
+    if (lookupPending.current.size >= 15) {
+      if (manual)
+        photoMessage(
+          code,
+          "Qidiruv band. Birozdan so‘ng qayta urinib ko‘ring.",
+        );
+      return;
+    }
+    lookupPending.current.add(key);
+    photoMessage(code, "Katalogdan rasm qidirilmoqda…");
+    lookupChain.current = lookupChain.current
+      .catch(() => {})
+      .then(async () => {
+        try {
+          const delay = Math.max(0, 1100 - (Date.now() - lastLookup.current));
+          if (delay) await new Promise((resolve) => setTimeout(resolve, delay));
+          if (!manual && !catalogAutoRef.current) {
+            photoMessage(code, "Avtomatik qidiruv o‘chirilgan.");
+            return;
+          }
+          lastLookup.current = Date.now();
+          const result = await boundedJob(
+            (signal) => fetchCatalogPhoto(code, signal),
+            9000,
+          );
+          if (result) {
+            setCatalogPhoto(catalogDb, code, result.data, result.url);
+            setPhotoRevision((n) => n + 1);
+            photoMessage(
+              code,
+              "Katalog rasmi topildi. Qadoqqa mosligini tekshiring.",
+            );
+          } else {
+            noImageUntil.current.set(key, Date.now() + 3600000);
+            photoMessage(
+              code,
+              "Katalogda rasm topilmadi. O‘zingiz surat qo‘shing.",
+            );
+          }
+        } catch {
+          noImageUntil.current.set(key, Date.now() + 60000);
+          photoMessage(
+            code,
+            "Internetdan rasm yuklanmadi. Savdoni davom ettirishingiz mumkin.",
+          );
+        } finally {
+          lookupPending.current.delete(key);
+        }
+      });
+  }
+  function openPhoto(p: Product) {
+    closeScanner();
+    closeExpiryScanner();
+    photoJob.current++;
+    const own = localPhoto(db, p.code);
+    setPhotoDraft(own?.data ?? undefined);
+    setPhotoHidden(!!own?.hide_catalog);
+    setPhotoTarget(p);
+  }
+  function closePhoto() {
+    photoJob.current++;
+    setPhotoTarget(undefined);
+  }
+  async function pickPhoto(
+    mode: "camera" | "gallery",
+    target: "form" | "existing",
+    code: string,
+  ) {
+    if (photoPickLock.current || !/^\d{1,32}$/.test(code)) return;
+    photoPickLock.current = true;
+    const job = ++photoJob.current;
+    setPhotoPickBusy(true);
+    closeScanner();
+    closeFormScanner();
+    Keyboard.dismiss();
+    try {
+      const data = await chooseProductPhoto(mode);
+      if (data && job === photoJob.current) {
+        if (target === "form") setFormPhoto({ code, data });
+        else {
+          setPhotoDraft(data);
+          setPhotoHidden(false);
+        }
+      }
+    } catch (e) {
+      if (job === photoJob.current)
+        Alert.alert(
+          "Rasm olinmadi",
+          e instanceof Error ? e.message : String(e),
+        );
+    } finally {
+      photoPickLock.current = false;
+      setPhotoPickBusy(false);
+    }
+  }
+  function thumb(p: Product, size = 58) {
+    return (
+      <ProductThumb
+        code={p.code}
+        size={size}
+        revision={photoRevision}
+        read={readPhoto}
+        onPress={() => openPhoto(p)}
+      />
+    );
+  }
   const [today, setToday] = useState(() => storeDate(Date.now()));
   useEffect(() => {
     const timer = setInterval(() => setToday(storeDate(Date.now())), 30000);
@@ -373,6 +541,8 @@ export default function App() {
   const [printerStatus, setPrinterStatus] = useState("");
   const [printerVerified, setPrinterVerified] = useState(false);
   const printerLock = useRef(false);
+  const waitingPair = useRef(false);
+  const [printerListOpened, setPrinterListOpened] = useState(false);
   const runPrinter = async (action: (signal: AbortSignal) => Promise<void>) => {
     if (printerLock.current || printLock.current) return;
     printerLock.current = true;
@@ -388,6 +558,43 @@ export default function App() {
       setPrinterBusy(false);
     }
   };
+  function refreshPrinterList() {
+    setPrinterListOpened(true);
+    void runPrinter(async (signal) => {
+      const found = await pairedPrinters(signal);
+      ensureJobActive(signal);
+      setDevices(found);
+      setPrinterStatus(
+        found.length
+          ? "Printer nomini tanlab Ulanish tugmasini bosing."
+          : "Qurilma topilmadi. Android Bluetooth sozlamalarida printeringizni juftlang.",
+      );
+    });
+  }
+  useEffect(() => {
+    if (page !== "Chek printeri" || !directPrinterAvailable) return;
+    const sub = AppState.addEventListener("change", (next) => {
+      if (next === "active" && waitingPair.current) {
+        waitingPair.current = false;
+        refreshPrinterList();
+      }
+    });
+    return () => sub.remove();
+  }, [page]);
+  function connectSelected(d: PrinterDevice) {
+    void runPrinter(async (signal) => {
+      const config = { ...d, width: printerWidth };
+      await checkPrinter(config, signal);
+      ensureJobActive(signal);
+      setSetting(db, "printer", JSON.stringify(config));
+      setSetting(db, "printerWidth", String(config.width));
+      setPrinter(config);
+      setPrinterVerified(true);
+      setPrinterStatus(
+        "Bluetooth ulanishi tekshirildi. Endi sinov chekini chiqarib ko‘ring.",
+      );
+    });
+  }
   function savePrinter(value: PrinterConfig | undefined) {
     attempt(() => {
       setSetting(db, "printer", JSON.stringify(value ?? null));
@@ -446,6 +653,11 @@ export default function App() {
   );
   const discount = Number(state.discount) || 0,
     total = subtotal - discount;
+  useEffect(() => {
+    setStockLimit(40);
+    setSearchLimit(30);
+  }, [state.query, stockFilter]);
+  useEffect(() => setExpiryLimit(40), [expiryQuery, expiryFilter]);
   const filtered = items.filter(
     (p) =>
       p.name.toLowerCase().includes(state.query.toLowerCase()) ||
@@ -480,6 +692,7 @@ export default function App() {
       )
         throw Error("Muddati o‘tgan partiya bor. Omborda tekshiring.");
       update(changeQuantity(current.current, p, n));
+      if (n > 0) lookupPhoto(p.code);
     });
   }
   function closeScanner() {
@@ -571,6 +784,7 @@ export default function App() {
     setFormCamera(false);
   }
   function closeProductForm() {
+    photoJob.current++;
     closeFormScanner();
     setAdding(false);
     Keyboard.dismiss();
@@ -606,7 +820,10 @@ export default function App() {
       );
       return;
     }
+    photoJob.current++;
+    setFormPhoto(undefined);
     setForm((prev) => ({ ...prev, code: data }));
+    lookupPhoto(data);
     const existing = [...products(db), ...archivedProducts(db)].find(
       (p) => p.code === data,
     );
@@ -623,7 +840,10 @@ export default function App() {
   function addForm(code = "", fromScan = false) {
     closeScanner();
     closeFormScanner();
+    photoJob.current++;
+    setFormPhoto(undefined);
     setForm({ ...blank, code });
+    if (code) lookupPhoto(code);
     setScanAdd(fromScan);
     setAdding(true);
   }
@@ -653,6 +873,8 @@ export default function App() {
     const p = items.find((i) => i.code === code);
     if (p) {
       change(p, 1);
+      setLastScanned(p.code);
+      lookupPhoto(p.code);
       patch({ query: "" });
     } else addForm(code, true);
   }
@@ -670,6 +892,7 @@ export default function App() {
         parseMoney(snapshot.discount),
       );
       update(emptyCheckout());
+      setLastScanned("");
       closeScanner();
       setPayment(false);
       setReceiptOrigin("Kassa");
@@ -968,14 +1191,28 @@ export default function App() {
                     />
                   ))}
                 </View>
-                {expiryRows.map((b) => (
+                {expiryRows.slice(0, expiryLimit).map((b) => (
                   <BatchRow
                     key={b.code + ":" + b.date}
                     batch={b}
                     today={today}
                     onPress={() => openBatch(b)}
+                    thumbnail={
+                      <ProductThumb
+                        code={b.code}
+                        revision={photoRevision}
+                        read={readPhoto}
+                      />
+                    }
                   />
                 ))}
+                {expiryRows.length > expiryLimit && (
+                  <Button
+                    tone="light"
+                    title="Yana ko‘rsatish"
+                    onPress={() => setExpiryLimit((n) => n + 40)}
+                  />
+                )}
                 {!expiryRows.length && (
                   <View style={s.list}>
                     <Text style={s.bold}>Partiya topilmadi</Text>
@@ -1047,6 +1284,47 @@ export default function App() {
                     />
                   )}
                 </View>
+                {lastScanned &&
+                  items.some((p) => p.code === lastScanned) &&
+                  (() => {
+                    const p = items.find((p) => p.code === lastScanned)!;
+                    return (
+                      <View
+                        style={[u.panel, u.row, { borderColor: "#B6DCC7" }]}
+                      >
+                        {thumb(p, 92)}
+                        <View style={{ flex: 1, gap: 5 }}>
+                          <Text
+                            style={{
+                              fontSize: 11,
+                              fontWeight: "800",
+                              color: green,
+                            }}
+                          >
+                            SKANERLANDI
+                          </Text>
+                          <Text style={s.bold}>{p.name}</Text>
+                          <Text
+                            style={{
+                              fontSize: 18,
+                              fontWeight: "800",
+                              color: ink,
+                            }}
+                          >
+                            {money(p.price)}
+                          </Text>
+                          <Text style={s.caption}>
+                            Savatda {state.basket[p.code] ?? 0} dona
+                          </Text>
+                          {!!photoMessages[p.code] && !readPhoto(p.code) && (
+                            <Text style={s.caption}>
+                              {photoMessages[p.code]}
+                            </Text>
+                          )}
+                        </View>
+                      </View>
+                    );
+                  })()}
                 <View style={s.row}>
                   <TextInput
                     style={[s.input, { flex: 1 }]}
@@ -1066,8 +1344,9 @@ export default function App() {
                 {state.query !== "" && (
                   <View style={s.list}>
                     {filtered.length ? (
-                      filtered.map((p) => (
+                      filtered.slice(0, searchLimit).map((p) => (
                         <View key={p.code} style={s.listRow}>
+                          {thumb(p)}
                           <View style={{ flex: 1 }}>
                             <Text style={s.bold}>{p.name}</Text>
                             <Text style={s.caption}>
@@ -1088,6 +1367,13 @@ export default function App() {
                     ) : (
                       <Text style={s.caption}>Mahsulot topilmadi.</Text>
                     )}
+                    {filtered.length > searchLimit && (
+                      <Button
+                        tone="light"
+                        title="Yana ko‘rsatish"
+                        onPress={() => setSearchLimit((n) => n + 30)}
+                      />
+                    )}
                   </View>
                 )}
                 <View style={s.list}>
@@ -1104,6 +1390,7 @@ export default function App() {
                           i === lines.length - 1 && { borderBottomWidth: 0 },
                         ]}
                       >
+                        {thumb(p, 52)}
                         <View style={{ flex: 1, gap: 3 }}>
                           <Text style={s.bold}>{p.name}</Text>
                           <Text style={s.caption}>
@@ -1147,6 +1434,7 @@ export default function App() {
                     <Text style={s.bold}>Mahsulotlar</Text>
                     {items.slice(0, 8).map((p) => (
                       <View key={p.code} style={s.listRow}>
+                        {thumb(p)}
                         <View style={{ flex: 1 }}>
                           <Text style={s.bold}>{p.name}</Text>
                           <Text style={s.caption}>
@@ -1242,6 +1530,7 @@ export default function App() {
                           ? p.stock > 0 && p.stock <= 5
                           : p.stock === 0),
                     )
+                    .slice(0, stockLimit)
                     .map((p) => (
                       <View
                         key={p.code}
@@ -1254,32 +1543,41 @@ export default function App() {
                           },
                         ]}
                       >
-                        <View style={{ flex: 1, gap: 4 }}>
-                          <Text style={s.bold}>{p.name}</Text>
-                          <Text style={s.caption}>
-                            {p.code} · {p.stock} dona
-                          </Text>
-                          <Text style={s.amount}>
-                            Sotish: {money(p.price)} · Kelish: {money(p.cost)}
-                          </Text>
-                          <Text
-                            style={{
-                              color:
-                                p.stock === 0
-                                  ? "#a34332"
-                                  : p.stock <= 5
-                                    ? "#a06a16"
-                                    : green,
-                              fontSize: 12,
-                              fontWeight: "700",
-                            }}
-                          >
-                            {p.stock === 0
-                              ? "Tugagan"
-                              : p.stock <= 5
-                                ? "Kam qolgan"
-                                : "Mavjud"}
-                          </Text>
+                        <View
+                          style={{
+                            flexDirection: "row",
+                            alignItems: "center",
+                            gap: 12,
+                          }}
+                        >
+                          {thumb(p, 76)}
+                          <View style={{ flex: 1, gap: 4 }}>
+                            <Text style={s.bold}>{p.name}</Text>
+                            <Text style={s.caption}>
+                              {p.code} · {p.stock} dona
+                            </Text>
+                            <Text style={s.amount}>
+                              Sotish: {money(p.price)} · Kelish: {money(p.cost)}
+                            </Text>
+                            <Text
+                              style={{
+                                color:
+                                  p.stock === 0
+                                    ? "#a34332"
+                                    : p.stock <= 5
+                                      ? "#a06a16"
+                                      : green,
+                                fontSize: 12,
+                                fontWeight: "700",
+                              }}
+                            >
+                              {p.stock === 0
+                                ? "Tugagan"
+                                : p.stock <= 5
+                                  ? "Kam qolgan"
+                                  : "Mavjud"}
+                            </Text>
+                          </View>
                         </View>
                         <View
                           style={{
@@ -1318,6 +1616,12 @@ export default function App() {
                           />
                           <Button
                             small
+                            tone="light"
+                            title="Rasm"
+                            onPress={() => openPhoto(p)}
+                          />
+                          <Button
+                            small
                             tone="danger"
                             title="Olib tashlash"
                             onPress={() => openRemove(p)}
@@ -1343,6 +1647,19 @@ export default function App() {
                         </View>
                       </View>
                     ))}
+                  {filtered.filter(
+                    (p) =>
+                      stockFilter === "all" ||
+                      (stockFilter === "low"
+                        ? p.stock > 0 && p.stock <= 5
+                        : p.stock === 0),
+                  ).length > stockLimit && (
+                    <Button
+                      tone="light"
+                      title="Yana ko‘rsatish"
+                      onPress={() => setStockLimit((n) => n + 40)}
+                    />
+                  )}
                   {!filtered.some(
                     (p) =>
                       stockFilter === "all" ||
@@ -1808,30 +2125,37 @@ export default function App() {
                   {directPrinterAvailable && (
                     <>
                       <Button
-                        title="Bluetooth sozlamalarini ochish"
-                        tone="light"
+                        title="1. Bluetooth orqali printerni juftlash"
+                        tone="green"
                         disabled={printerBusy || busy}
-                        onPress={() =>
-                          runPrinter(() => openBluetoothSettings())
-                        }
+                        onPress={() => {
+                          waitingPair.current = true;
+                          void runPrinter(async () => {
+                            try {
+                              await openBluetoothSettings();
+                            } catch (e) {
+                              waitingPair.current = false;
+                              throw e;
+                            }
+                          });
+                        }}
                       />
                       <Button
-                        title="Juftlangan printerlarni ko‘rish"
-                        tone="neutral"
+                        title="2. Juftlangan qurilmalarni ko‘rish"
+                        tone="light"
                         disabled={printerBusy || busy}
-                        onPress={() =>
-                          runPrinter(async (signal) => {
-                            const found = await pairedPrinters(signal);
-                            ensureJobActive(signal);
-                            setDevices(found);
-                            setPrinterStatus(
-                              found.length
-                                ? "Printeringizni tanlang."
-                                : "Printer topilmadi. Avval telefon Bluetooth sozlamasidan juftlang.",
-                            );
-                          })
-                        }
+                        onPress={refreshPrinterList}
                       />
+                      <Text style={s.caption}>
+                        Printerni yoqing, Android Bluetooth sozlamasidan
+                        juftlang. PIN so‘ralsa, printer yo‘riqnomasidagi kodni
+                        kiriting. Keyin shu sahifaga qayting.
+                      </Text>
+                      {printerListOpened && !printerBusy && !devices.length && (
+                        <Text style={s.caption}>
+                          Juftlangan qurilma ro‘yxati bo‘sh.
+                        </Text>
+                      )}
                       {devices.map((d) => (
                         <View key={d.address} style={s.listRow}>
                           <View style={{ flex: 1 }}>
@@ -1845,13 +2169,11 @@ export default function App() {
                             }
                             title={
                               printer?.address === d.address
-                                ? "Tanlangan"
-                                : "Tanlash"
+                                ? "Qayta ulash"
+                                : "Ulanish"
                             }
                             disabled={printerBusy || busy}
-                            onPress={() =>
-                              savePrinter({ ...d, width: printerWidth })
-                            }
+                            onPress={() => connectSelected(d)}
                           />
                         </View>
                       ))}
@@ -1859,7 +2181,11 @@ export default function App() {
                   )}
                 </View>
                 <View style={u.row}>
-                  <Text style={[s.bold, { flex: 1 }]}>Chek kengligi</Text>
+                  <Text style={[s.bold, { flex: 1 }]}>
+                    {directPrinterAvailable
+                      ? "3. Chek kengligi"
+                      : "Chek kengligi"}
+                  </Text>
                   {([384, 576] as const).map((width) => (
                     <View key={width} style={{ flex: 1 }}>
                       <Button
@@ -1882,7 +2208,9 @@ export default function App() {
                   title={
                     printerBusy
                       ? "Tayyorlanmoqda…"
-                      : "▤  Sinov chekini chiqarish"
+                      : directPrinterAvailable
+                        ? "4. Sinov chekini chiqarish"
+                        : "▤  Sinov chekini chiqarish"
                   }
                   disabled={
                     busy || printerBusy || (directPrinterAvailable && !printer)
@@ -1956,9 +2284,10 @@ export default function App() {
                 )}
                 {!directPrinterAvailable && (
                   <Text style={s.caption}>
-                    Bevosita Bluetooth ESC/POS uchun TEZKASSA development APK
-                    kerak. Expo Go Android tanigan print service yoki PDF orqali
-                    ishlaydi.
+                    Expo Go oddiy Bluetooth ESC/POS printeriga bevosita ulana
+                    olmaydi. TEZKASSA APK ni o‘rnating, so‘ng Bluetooth juftlash
+                    va Ulanish tugmasidan foydalaning. Hozir Android tanigan
+                    printer yoki PDF orqali chop etishingiz mumkin.
                   </Text>
                 )}
                 {settingsFromReceipt && (
@@ -1999,6 +2328,43 @@ export default function App() {
                   <Text style={{ ...s.bold, flex: 1 }}>Yaroqlilik muddati</Text>
                   <UIIcon name="chevron" />
                 </Pressable>
+                <View style={s.list}>
+                  <View style={s.row}>
+                    <View style={{ flex: 1 }}>
+                      <Text style={s.bold}>Rasmlarni internetdan qidirish</Text>
+                      <Text style={s.caption}>
+                        Shtrix-kod skanerlanganda ochiq Open Food Facts
+                        katalogidan qidirish.
+                      </Text>
+                    </View>
+                    <Switch
+                      accessibilityLabel="Rasmlarni avtomatik qidirish"
+                      value={catalogAuto}
+                      onValueChange={(enabled) =>
+                        attempt(() => {
+                          setSetting(db, "catalogAuto", enabled ? "on" : "off");
+                          catalogAutoRef.current = enabled;
+                          setCatalogAuto(enabled);
+                        })
+                      }
+                    />
+                  </View>
+                  <Text style={s.caption}>
+                    Faqat haqiqiy xalqaro shtrix-kod yuboriladi. Do‘kon narxi,
+                    savdolar, shaxsiy rasmlar yuborilmaydi. OFF tasvirlari CC
+                    BY-SA 3.0; katalog to‘liq emas. O‘z rasmlaringiz mahalliy
+                    SQLite bazasida saqlanadi.
+                  </Text>
+                  <Button
+                    tone="light"
+                    title="Open Food Facts · tasvirlar manbasi"
+                    onPress={() =>
+                      Linking.openURL("https://world.openfoodfacts.org/").catch(
+                        () => Alert.alert("Havola ochilmadi"),
+                      )
+                    }
+                  />
+                </View>
                 <View style={s.list}>
                   <Text style={s.bold}>Ma’lumotlar</Text>
                   <Button
@@ -2490,6 +2856,96 @@ export default function App() {
             </>
           )}
         </Sheet>
+        <Sheet visible={!!photoTarget} onClose={closePhoto}>
+          {photoTarget && (
+            <>
+              <Text style={s.title}>Mahsulot rasmi</Text>
+              <Text style={s.bold}>{photoTarget.name}</Text>
+              <Text style={s.caption}>{photoTarget.code}</Text>
+              <PhotoPreview
+                photo={
+                  photoDraft
+                    ? { source: "own", data: photoDraft }
+                    : photoHidden
+                      ? undefined
+                      : catalogPhoto(catalogDb, photoTarget.code)
+                }
+              />
+              {!!photoMessages[photoTarget.code] && (
+                <Text style={s.caption}>{photoMessages[photoTarget.code]}</Text>
+              )}
+              <View style={s.row}>
+                <View style={{ flex: 1 }}>
+                  <Button
+                    title="Kamera"
+                    disabled={photoPickBusy}
+                    onPress={() =>
+                      pickPhoto("camera", "existing", photoTarget.code)
+                    }
+                  />
+                </View>
+                <View style={{ flex: 1 }}>
+                  <Button
+                    tone="light"
+                    title="Galereya"
+                    disabled={photoPickBusy}
+                    onPress={() =>
+                      pickPhoto("gallery", "existing", photoTarget.code)
+                    }
+                  />
+                </View>
+              </View>
+              <Button
+                title="Internetdan rasm qidirish"
+                tone="light"
+                disabled={photoPickBusy}
+                onPress={() => {
+                  lookupPhoto(photoTarget.code, true);
+                }}
+              />
+              <Button
+                title="Katalog rasmini ishlatish"
+                tone="light"
+                disabled={
+                  photoPickBusy || !catalogPhoto(catalogDb, photoTarget.code)
+                }
+                onPress={() => {
+                  setPhotoDraft(undefined);
+                  setPhotoHidden(false);
+                }}
+              />
+              <Button
+                title="Rasmni olib tashlash"
+                tone="neutral"
+                disabled={photoPickBusy}
+                onPress={() => {
+                  setPhotoDraft(undefined);
+                  setPhotoHidden(true);
+                }}
+              />
+              <Button
+                title="Rasmni saqlash"
+                disabled={photoPickBusy}
+                onPress={() =>
+                  attempt(() => {
+                    setProductPhoto(
+                      db,
+                      photoTarget.code,
+                      photoDraft ?? null,
+                      photoHidden,
+                    );
+                    setPhotoRevision((n) => n + 1);
+                    closePhoto();
+                  })
+                }
+              />
+              <Text style={s.caption}>
+                Rasmni o‘zgartirish mahsulot narxi, qoldiq va savdo tarixini
+                o‘zgartirmaydi.
+              </Text>
+            </>
+          )}
+        </Sheet>
         <Sheet visible={adding} onClose={closeProductForm}>
           <Text style={s.title}>Yangi mahsulot</Text>
           {formCamera ? (
@@ -2545,12 +3001,75 @@ export default function App() {
                 placeholder={k === "expiry" ? "YYYY-MM-DD" : undefined}
                 maxLength={k === "expiry" ? 10 : undefined}
                 value={form[k]}
-                onChangeText={(v) => setForm((prev) => ({ ...prev, [k]: v }))}
+                onChangeText={(v) => {
+                  if (k === "code" && v !== form.code) {
+                    photoJob.current++;
+                    setFormPhoto(undefined);
+                  }
+                  setForm((prev) => ({ ...prev, [k]: v }));
+                }}
+                onEndEditing={
+                  k === "code" ? () => lookupPhoto(form.code) : undefined
+                }
               />
+              {k === "code" && !formCamera && (
+                <View style={{ gap: 8, marginTop: 10 }}>
+                  <PhotoPreview
+                    photo={
+                      formPhoto?.code === form.code
+                        ? { source: "own", data: formPhoto.data }
+                        : readPhoto(form.code)
+                    }
+                  />
+                  {!!photoMessages[form.code] && (
+                    <Text style={s.caption}>{photoMessages[form.code]}</Text>
+                  )}
+                  <View style={s.row}>
+                    <View style={{ flex: 1 }}>
+                      <Button
+                        title="Kamera"
+                        disabled={
+                          photoPickBusy || !/^\d{1,32}$/.test(form.code)
+                        }
+                        onPress={() => pickPhoto("camera", "form", form.code)}
+                      />
+                    </View>
+                    <View style={{ flex: 1 }}>
+                      <Button
+                        tone="light"
+                        title="Galereya"
+                        disabled={
+                          photoPickBusy || !/^\d{1,32}$/.test(form.code)
+                        }
+                        onPress={() => pickPhoto("gallery", "form", form.code)}
+                      />
+                    </View>
+                  </View>
+                  <Button
+                    tone="light"
+                    title="Internetdan rasm qidirish"
+                    disabled={photoPickBusy || !form.code}
+                    onPress={() => lookupPhoto(form.code, true)}
+                  />
+                  {formPhoto && (
+                    <Button
+                      small
+                      tone="neutral"
+                      title="Tanlangan rasmni olib tashlash"
+                      onPress={() => setFormPhoto(undefined)}
+                    />
+                  )}
+                  <Text style={s.caption}>
+                    Avval kodni kiriting. Katalogda bo‘lmasa, haqiqiy surat
+                    qo‘shing. Narx va nomni o‘zingiz belgilang.
+                  </Text>
+                </View>
+              )}
             </View>
           ))}
           <Button
             title="Saqlash"
+            disabled={photoPickBusy}
             onPress={() =>
               attempt(() => {
                 if (
@@ -2565,7 +3084,13 @@ export default function App() {
                   price: parseMoney(form.price),
                   stock: parseMoney(form.stock),
                 };
-                add(db, p, form.expiry);
+                add(
+                  db,
+                  p,
+                  form.expiry,
+                  formPhoto?.code === form.code ? formPhoto.data : undefined,
+                );
+                setPhotoRevision((n) => n + 1);
                 refresh();
                 closeProductForm();
                 if (
@@ -2574,6 +3099,7 @@ export default function App() {
                   expiryStatus(expiryDate(form.expiry), today) !== "expired"
                 ) {
                   change(p, 1);
+                  setLastScanned(p.code);
                   patch({ query: "" });
                 }
               })

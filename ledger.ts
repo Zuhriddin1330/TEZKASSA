@@ -1,3 +1,8 @@
+import {
+  initializePhotos,
+  setProductPhoto,
+  validatePhoto,
+} from "./photo-store.ts";
 import { expiryDate } from "./expiry.ts";
 import { storeDate } from "./daily-report.ts";
 export type Product = {
@@ -49,6 +54,7 @@ export function initialize(db: DB) {
  INSERT INTO stock_movements(operation_id,code,name,time,kind,quantity,before_stock,after_stock,unit_cost,unit_price,reason)
  SELECT 'opening:'||code,code,name,CAST(strftime('%s','now') AS INTEGER)*1000,'opening',stock,0,stock,cost,price,'Oldingi versiyadan boshlang‘ich qoldiq'
  FROM products p WHERE NOT EXISTS (SELECT 1 FROM stock_movements m WHERE m.code=p.code);`);
+  initializePhotos(db);
 }
 export function products(db: DB) {
   return db.getAllSync<Product>(
@@ -178,7 +184,8 @@ export function assignExpiry(
     throw e;
   }
 }
-export function add(db: DB, p: Product, date = "") {
+export function add(db: DB, p: Product, date = "", photo?: string) {
+  if (photo !== undefined) validatePhoto(photo);
   const expiry = expiryDate(date);
   if (
     !/^[0-9]{1,32}$/.test(p.code) ||
@@ -201,6 +208,7 @@ export function add(db: DB, p: Product, date = "") {
     )
       throw Error("Bu kod avval kiritilgan");
     addBatch(db, p.code, expiry, p.stock);
+    if (photo !== undefined) setProductPhoto(db, p.code, photo);
     recordMovement(
       db,
       { ...p, name: p.name.trim(), stock: 0 },

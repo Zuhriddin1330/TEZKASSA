@@ -406,7 +406,9 @@ export function BatchRow({
   batch,
   today,
   onPress,
+  thumbnail,
 }: {
+  thumbnail?: React.ReactNode;
   batch: ExpiryBatch;
   today: string;
   onPress: () => void;
@@ -429,9 +431,11 @@ export function BatchRow({
         { flexDirection: "row", alignItems: "center", gap: 10, padding: 11 },
       ]}
     >
-      <View style={u.productIcon}>
-        <UIIcon name="box" size={31} />
-      </View>
+      {thumbnail ?? (
+        <View style={u.productIcon}>
+          <UIIcon name="box" size={31} />
+        </View>
+      )}
       <View style={{ flex: 1, minWidth: 0, gap: 5 }}>
         <Text style={u.bold}>{batch.name}</Text>
         <Text style={u.small}>
