@@ -1,3 +1,79 @@
+# TEZKASSA 0.9 — do‘konlar va xavfsiz hisoblar
+
+**Joriy holat:** Android POS kodi, Supabase server sxemasi, admin va xodimlar paneli tayyor. Supabase loyihasiga migratsiya va Edge Function joylashtirilmaguncha login ishlamaydi. 0.9 — bitta do‘konga bitta kassa telefoni; jonli ko‘p qurilmali sinxronizatsiya emas.
+
+## 1. Supabase serverini birinchi marta sozlash
+
+1. [Supabase Dashboard](https://supabase.com/dashboard) orqali TEZKASSA uchun yangi, alohida loyiha yarating. AMORIA bazasidan foydalanmang.
+2. SQL Editor → New query → `supabase/migrations/202612290001_accounts.sql` faylining **hammasini** nusxalang va Run bosing. Bu migratsiya qayta ishlatilishi mumkin.
+3. Authentication → Users orqali o‘zingizning haqiqiy email manzilingiz va kuchli parolingiz bilan foydalanuvchi yarating (email tasdiqlangan bo‘lsin). Authentication sozlamalarida ommaviy ro‘yxatdan o‘tishni o‘chiring (Allow new users to sign up). Email/password login yoqilgan bo‘lsin.
+4. SQL Editor’da faqat o‘zingizning emailingizni yozib, quyidagini bajaring:
+
+```sql
+insert into public.tk_platform_admins(user_id)
+select id from auth.users
+where lower(email)=lower('YOUR_REAL_EMAIL')
+on conflict do nothing;
+```
+
+5. Node.js 24, Git va PowerShell yordamida loyiha papkasida Supabase CLI bilan server funksiyasini joylashtiring. CLI login browser orqali amalga oshadi; loyiha ref URL ichidagi subdomen. Edge Function tokenni o‘zi serverda tekshiradi, shuning uchun gateway JWT tekshiruvi o‘chiriladi; endpoint anonim amallarni bajarmaydi.
+
+```powershell
+npx supabase login
+npx supabase link --project-ref YOUR_PROJECT_REF
+npx supabase functions deploy tez-admin --no-verify-jwt
+```
+
+## 2. Telefon sinovi
+
+Dashboard Project Settings / API Keys dan Project URL va publishable key oling. Service role, secret key, DB paroli hech qachon ilovaga yoki GitHubga kiritilmaydi. Legacy anon key ishlatilsa `EXPO_PUBLIC_SUPABASE_ANON_KEY` deb belgilang va publishable qatorini olib tashlang.
+
+```powershell
+git pull origin main
+npm ci
+Copy-Item .env.example .env
+notepad .env
+npm test
+npm run typecheck
+npx expo start --go -c
+```
+
+`.env` ni faqat birinchi sozlashda nusxalang. Expo Go QR kodini skanerlang. Admin email/parol bilan kiring.
+
+## 3. Do‘konlarga tarqatish
+
+- Admin → Yangi do‘kon: do‘kon nomi, egasining tasdiqlangan emaili, obuna kunlari. Yaratilgan vaqtinchalik parolni faqat egasiga xavfsiz usulda bering.
+- Egasi o‘z emaili va vaqtinchalik paroli bilan kiradi, yangi parol belgilaydi, qayta kiradi, do‘konni tanlaydi. Birinchi kirgan telefon kassa qurilmasi bo‘ladi.
+- Egasi → Sozlamalar → Xodimlar: kassir uchun alohida email va vaqtinchalik parol yaratadi. Kassir aynan shu telefonda login qiladi; nazorat, ombor, xarajat, hisobot va zaxira bo‘limlari faqat egasi uchun. Kassir kassa va printerdan foydalanadi.
+- Admin aktivlik, obuna muddati, telefonni bo‘shatish, do‘kon egasi parolini tiklashni boshqaradi. Egasi kassirni faolsizlantirishi va parolini tiklashi mumkin. Obuna to‘lovi qo‘lda boshqariladi; avtomatik to‘lov tizimi yo‘q.
+- Birinchi kirish / ilovani qayta ochish uchun internet shart; faol kassada 4 soatgacha (obuna muddatidan oshmagan holda) vaqtinchalik offline ish bor. Server ruxsatlari odatda 60 soniyada tekshiriladi, offline paytida bloklash darhol ishlamaydi.
+- Har bir do‘kon UUID bilan ajratilgan mahalliy SQLite faylga ega. Bu telefonda saqlangan baza shifrlanmagan; qurilma PIN/qulfini yoqing. Serverda a'zolik va zaxira ruxsatlari cheklangan, boshqa do‘kon egasi zaxirani o‘qiy olmaydi. Lokal menyu cheklovlari root qilingan qurilmadan himoya emas.
+
+## 4. Zaxira va eski baza
+
+Do‘kon egasi → Sozlamalar → Bulut zaxirasi. Bulutga zaxiralash oxirgi nusxani almashtiradi, 6 MB gacha, bo‘sh bazadan yuklash yo‘q. Bulutdan tiklash faqat bo‘sh bazada ishlaydi (avvalgi savdolar ustiga yozmaydi). Kassa almashtirishdan oldin egasi zaxira olishi, admin eski telefonni bo‘shatishi, egasi yangi telefonda kirib tiklashi kerak. Mahalliy zaxirani ham vaqti-vaqti bilan saqlang. Mahalliy mahsulot rasmlari nusxaga kiradi; umumiy Open Food Facts kesh qayta yuklanadi. Tiklangach printerni qayta tanlang.
+
+Eski 0.8 SQLite ma’lumotlari avtomatik o‘tkazilmaydi. Ilovani o‘chirmang. Mavjud telefonning aynan shu Expo loyihasi doirasida yangi do‘kon egasi sifatida kirib, Sozlamalar → Eski 0.8 bazasini ko‘chirish. Eski yozuvlar aynan shu do‘konniki ekanini tekshiring. Bo‘sh yangi baza kerak; eski baza saqlanadi va boshqa do‘konga qayta ko‘chirish bloklanadi. Expo Go ma’lumoti mustaqil APKga avtomatik o‘tmaydi.
+
+## 5. Bitta APK, barcha do‘konlar uchun
+
+Server to‘liq sozlanib, real qurilmada login, savdo, ikki do‘kon ajratilishi, zaxira/tiklash va printer tekshirilgach, Expo hisobida EAS build yarating. EAS preview muhitiga URL/publishable key ni ham sozlang; maxfiy server key emas.
+
+```powershell
+npx eas-cli@latest login
+npx eas-cli@latest build --profile preview --platform android
+```
+
+Barcha do‘konlar bir xil APKni o‘rnatadi, alohida hisob bilan kiradi. Printer native ESC/POS moduli Expo Go'da ishlamaydi; EAS APKda mos 58/80 mm printerda sinov zarur. Ichki savdo cheki fiskal chek emas. Haqiqiy savdoga chiqarishdan oldin amaldagi fiskal integratsiya talablarini alohida tekshiring.
+
+## 6. Tekshiruv
+
+`npm test`: SQLite ledger, checkout, QR/PDF, printer job, expiry, mahsulot tasviri; mahalliy bazalar ajratilishi, secure storage, offline muddat; PGlite PostgreSQL’da migratsiya, admin/owner/cashier huquqlari, qurilma bog‘lash va Storage RLS. `npm run typecheck`: TypeScript. PGlite sinovi haqiqiy Supabase Auth/Storage yoki Android printer sinovini almashtirmaydi. Serverga deploy va real APK sinovi alohida kerak.
+
+---
+
+## Avvalgi versiyalar tarixi
+
 # TEZKASSA 0.1 — mahalliy sinov
 
 Node.js 24 va Expo SDK 58 bilan mos Expo Go kerak. Windows PowerShell orqali package.json turgan papkada ishga tushiring.

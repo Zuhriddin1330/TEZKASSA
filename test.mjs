@@ -554,3 +554,70 @@ assert.equal(
 console.log(
   "OK: GTIN, source restrictions, offline image persistence, photo override/hide, catalog isolation, mocked online lookup",
 );
+
+// 0.9: local store identifiers are UUID-only, data is isolated, offline grant is bounded.
+const { storeDatabaseName, accessDeadline, offlineLimitMs } =
+  await import("./account-types.ts");
+const { secureSessionStorage } = await import("./secure-storage.ts");
+const idA = "11111111-1111-4111-8111-111111111111",
+  idB = "22222222-2222-4222-8222-222222222222";
+assert.notEqual(storeDatabaseName(idA), storeDatabaseName(idB));
+assert.throws(() => storeDatabaseName("../tezkassa.db"));
+const otherDb = new DatabaseSync(":memory:");
+otherDb.execSync = otherDb.exec.bind(otherDb);
+otherDb.runSync = (s, ...a) => otherDb.prepare(s).run(...a);
+otherDb.getAllSync = (s, ...a) => otherDb.prepare(s).all(...a);
+initialize(otherDb);
+assert.equal(products(otherDb).length, 0);
+assert.equal(otherDb.prepare("select count(*) n from sales").get().n, 0);
+assert.equal(
+  accessDeadline(
+    {
+      server_time: "2026-12-28T00:00:00Z",
+      valid_until: "2026-12-29T00:00:00Z",
+    },
+    1000,
+  ),
+  1000 + offlineLimitMs,
+);
+assert.equal(
+  accessDeadline(
+    {
+      server_time: "2026-12-28T00:00:00Z",
+      valid_until: "2026-12-28T01:00:00Z",
+    },
+    1000,
+  ),
+  3601000,
+);
+const kv = new Map();
+let generation = 0,
+  fail = false;
+const secure = secureSessionStorage(
+  {
+    getItemAsync: async (k) => kv.get(k) ?? null,
+    setItemAsync: async (k, v) => {
+      if (fail && k.includes(".2.1")) throw Error("write failed");
+      kv.set(k, v);
+    },
+    deleteItemAsync: async (k) => {
+      kv.delete(k);
+    },
+  },
+  () => String(++generation),
+);
+const large = "🔐".repeat(1500);
+await secure.setItem("session", large);
+assert.equal(await secure.getItem("session"), large);
+fail = true;
+await assert.rejects(secure.setItem("session", large + "new"));
+assert.equal(await secure.getItem("session"), large);
+fail = false;
+await secure.setItem("session", "new");
+assert.equal(await secure.getItem("session"), "new");
+await secure.removeItem("session");
+assert.equal(await secure.getItem("session"), null);
+assert.equal(kv.size, 0);
+console.log(
+  "OK: isolated local databases, bounded offline access, atomic secure session storage",
+);

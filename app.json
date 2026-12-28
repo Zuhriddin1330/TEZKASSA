@@ -2,7 +2,7 @@
   "expo": {
     "name": "TEZKASSA",
     "slug": "tezkassa",
-    "version": "0.8.0",
+    "version": "0.9.0",
     "orientation": "portrait",
     "android": {
       "package": "uz.tezkassa.app"
@@ -22,7 +22,8 @@
           "cameraPermission": "Mahsulot rasmini olish uchun kamera ruxsati kerak.",
           "microphonePermission": false
         }
-      ]
+      ],
+      "expo-secure-store"
     ]
   }
 }

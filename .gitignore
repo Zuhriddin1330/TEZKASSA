@@ -40,3 +40,8 @@ yarn-error.*
 /ios
 /android
 .env*
+
+!.env.example
+*.db
+*.db-wal
+*.db-shm

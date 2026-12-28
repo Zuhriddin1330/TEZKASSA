@@ -1,4 +1,4 @@
-import React, { useState, useRef, useEffect } from "react";
+import React, { useState, useRef, useEffect, useCallback } from "react";
 import {
   Alert,
   Pressable,
@@ -14,10 +14,11 @@ import {
   AppState,
   Linking,
   Switch,
+  ActivityIndicator,
 } from "react-native";
 import { SafeAreaProvider, SafeAreaView } from "react-native-safe-area-context";
 import { CameraView, useCameraPermissions } from "expo-camera";
-import { openDatabaseSync } from "expo-sqlite";
+import { openDatabaseSync, type SQLiteDatabase } from "expo-sqlite";
 import Svg, { Path, Rect } from "react-native-svg";
 import {
   initialize,
@@ -89,11 +90,31 @@ import {
 } from "./photo-store";
 import { fetchCatalogPhoto } from "./catalog-service";
 import { ProductThumb, PhotoPreview, chooseProductPhoto } from "./photo-ui";
-const db = openDatabaseSync("tezkassa.db");
-initialize(db);
+import { AuthGateway, OwnerTeam, type StoreSessionProps } from "./account-ui";
+import { storeDatabaseName } from "./account-types";
+import {
+  uploadCloudBackup,
+  restoreCloudBackup,
+  importLegacy,
+} from "./cloud-data";
+const storeDbs = new Map<string, SQLiteDatabase>();
+function getStoreDb(id: string) {
+  const existing = storeDbs.get(id);
+  if (existing) return existing;
+  const db = openDatabaseSync(storeDatabaseName(id));
+  initialize(db);
+  const marker = getSetting(db, "store_id");
+  if (marker && marker !== id) {
+    db.closeSync();
+    throw Error("Do‘kon bazasi mos emas.");
+  }
+  if (!marker) setSetting(db, "store_id", id);
+  storeDbs.set(id, db);
+  return db;
+}
 const catalogDb = openDatabaseSync("tezkassa-catalog-images.db");
 initializeCatalog(catalogDb);
-const readPhoto = (code: string) => displayedPhoto(db, catalogDb, code);
+
 const green = "#087F5B",
   ink = "#1b3031",
   muted = "#62706f";
@@ -113,7 +134,7 @@ const labels = {
   stock: "Soni (dona)",
   expiry: "Yaroqlilik muddati (ixtiyoriy, YYYY-MM-DD)",
 };
-function history() {
+function history(db: SQLiteDatabase) {
   return db
     .getAllSync<{ receipt: string }>(
       "SELECT receipt FROM sales ORDER BY time DESC",
@@ -199,8 +220,34 @@ function Sheet({
   );
 }
 export default function App() {
+  return (
+    <AuthGateway
+      renderStore={(props) => (
+        <StoreApp
+          key={props.grant.id + ":" + props.email + ":" + props.grant.role}
+          {...props}
+        />
+      )}
+    />
+  );
+}
+function StoreApp({
+  grant,
+  email,
+  offline,
+  onLogout,
+  onSwitch,
+}: StoreSessionProps) {
+  const [db] = useState(() => getStoreDb(grant.id));
+  const isOwner = grant.role === "owner";
+  const readPhoto = useCallback(
+    (code: string) => displayedPhoto(db, catalogDb, code),
+    [db],
+  );
+  const [cloudBusy, setCloudBusy] = useState(false);
+  const cloudLock = useRef(false);
   const [items, setItems] = useState(() => products(db));
-  const [sales, setSales] = useState(history);
+  const [sales, setSales] = useState(() => history(db));
   const [returns, setReturns] = useState(() => refunds(db));
   const [page, setPage] = useState("Kassa");
   const [photoRevision, setPhotoRevision] = useState(0);
@@ -299,6 +346,7 @@ export default function App() {
       });
   }
   function openPhoto(p: Product) {
+    if (!isOwner) return;
     closeScanner();
     closeExpiryScanner();
     photoJob.current++;
@@ -350,7 +398,7 @@ export default function App() {
         size={size}
         revision={photoRevision}
         read={readPhoto}
-        onPress={() => openPhoto(p)}
+        onPress={isOwner ? () => openPhoto(p) : undefined}
       />
     );
   }
@@ -672,7 +720,7 @@ export default function App() {
   }
   function refresh() {
     setItems(products(db));
-    setSales(history());
+    setSales(history(db));
     setReturns(refunds(db));
     setArchived(archivedProducts(db));
     setExpenseList(expenses(db));
@@ -749,6 +797,11 @@ export default function App() {
     setBatchQty(String(b.quantity));
   }
   function navigate(tab: string) {
+    if (
+      !isOwner &&
+      !["Kassa", "Chek", "Sozlamalar", "Chek printeri"].includes(tab)
+    )
+      return;
     closeScanner();
     closeExpiryScanner();
     Keyboard.dismiss();
@@ -767,6 +820,10 @@ export default function App() {
       }
       if (page === "Chek printeri") {
         navigate(settingsFromReceipt ? "Chek" : "Sozlamalar");
+        return true;
+      }
+      if (page === "Xodimlar") {
+        navigate("Sozlamalar");
         return true;
       }
       if (page === "Yaroqlilik muddati" || page === "Ombor tarixi") {
@@ -838,6 +895,13 @@ export default function App() {
     }
   }
   function addForm(code = "", fromScan = false) {
+    if (!isOwner) {
+      Alert.alert(
+        "Mahsulot topilmadi",
+        "Yangi mahsulotni do‘kon egasi kiritadi.",
+      );
+      return;
+    }
     closeScanner();
     closeFormScanner();
     photoJob.current++;
@@ -877,6 +941,69 @@ export default function App() {
       lookupPhoto(p.code);
       patch({ query: "" });
     } else addForm(code, true);
+  }
+  function accountExit(action: () => void) {
+    if (cloudLock.current) return;
+    if (Object.values(current.current.basket).some((n) => n > 0)) {
+      Alert.alert(
+        "Savat saqlanmagan",
+        "Hisobdan chiqsangiz, joriy savat tozalanadi. Saqlangan savdolar qoladi.",
+        [
+          { text: "Bekor", style: "cancel" },
+          { text: "Davom etish", onPress: action },
+        ],
+      );
+    } else action();
+  }
+  async function cloudAction(action: "upload" | "restore" | "legacy") {
+    if (!isOwner || cloudLock.current) return;
+    if (Object.values(current.current.basket).some((n) => n > 0)) {
+      Alert.alert("Avval savatni yakunlang yoki tozalang.");
+      return;
+    }
+    cloudLock.current = true;
+    setCloudBusy(true);
+    try {
+      if (action === "upload") {
+        await uploadCloudBackup(db, grant.id);
+        Alert.alert("Tayyor", "Do‘konning bulut zaxirasi saqlandi.");
+      } else {
+        if (action === "restore") await restoreCloudBackup(db, grant.id);
+        else await importLegacy(db, grant.id);
+        refresh();
+        update(emptyCheckout());
+        setLastScanned("");
+        setPhotoRevision((n) => n + 1);
+        setPrinter(undefined);
+        setPrinterWidth(384);
+        setPrinterVerified(false);
+        setPrinterStatus("");
+        const enabled = getSetting(db, "catalogAuto") !== "off";
+        setCatalogAuto(enabled);
+        catalogAutoRef.current = enabled;
+        Alert.alert("Tayyor", "Ma’lumotlar tiklandi. Printerni qayta sozlang.");
+      }
+    } catch (e) {
+      Alert.alert(
+        "Amal bajarilmadi",
+        e instanceof Error ? e.message : String(e),
+      );
+    } finally {
+      cloudLock.current = false;
+      setCloudBusy(false);
+    }
+  }
+  function confirmCloud(action: "upload" | "restore" | "legacy") {
+    const message =
+      action === "upload"
+        ? "Bulutdagi oldingi zaxira shu do‘konning hozirgi nusxasi bilan almashtiriladi."
+        : action === "restore"
+          ? "Faqat bo‘sh do‘kon bazasiga bulutdagi oxirgi nusxa tiklanadi."
+          : "Eski 0.8 ma’lumotlari aynan shu do‘konniki ekanini tasdiqlang. Eski baza o‘chirilmaydi, boshqa do‘konga ko‘chirish bloklanadi.";
+    Alert.alert("Tasdiqlang", message, [
+      { text: "Bekor", style: "cancel" },
+      { text: "Davom etish", onPress: () => void cloudAction(action) },
+    ]);
   }
   function complete() {
     if (saleLock.current) return;
@@ -1028,6 +1155,7 @@ export default function App() {
       .filter((x) => x.sale_id === r.id && x.code === p.code)
       .reduce((a, x) => a + x.quantity, 0);
   function openReceipt(r: Receipt) {
+    if (!isOwner) return;
     setReceipt(r);
     activeReceipt.current = r.id;
     setPrintStatus("");
@@ -1057,6 +1185,27 @@ export default function App() {
             style={{ flex: 1 }}
             contentContainerStyle={s.content}
           >
+            <View
+              style={[
+                s.row,
+                { backgroundColor: "#E3F3ED", borderRadius: 10, padding: 10 },
+              ]}
+            >
+              <View style={{ flex: 1 }}>
+                <Text style={s.bold}>{grant.name}</Text>
+                <Text style={s.caption}>
+                  {grant.code} · {isOwner ? "Do‘kon egasi" : "Kassir"}
+                </Text>
+              </View>
+              <Text
+                style={{
+                  color: offline ? "#A34332" : green,
+                  fontWeight: "700",
+                }}
+              >
+                {offline ? "Internetsiz" : "Faol"}
+              </Text>
+            </View>
             {page === "Do‘kon nazorati" ? (
               <SectionTitle name="store" title="Do‘kon nazorati" />
             ) : page === "Chek printeri" ? (
@@ -1333,13 +1482,15 @@ export default function App() {
                     placeholder="Nom yoki shtrix-kod"
                     placeholderTextColor={muted}
                   />
-                  <Button
-                    tone="light"
-                    title="+ Yangi mahsulot"
-                    onPress={() =>
-                      addForm(/^\d+$/.test(state.query) ? state.query : "")
-                    }
-                  />
+                  {isOwner && (
+                    <Button
+                      tone="light"
+                      title="+ Yangi mahsulot"
+                      onPress={() =>
+                        addForm(/^\d+$/.test(state.query) ? state.query : "")
+                      }
+                    />
+                  )}
                 </View>
                 {state.query !== "" && (
                   <View style={s.list}>
@@ -2303,8 +2454,38 @@ export default function App() {
                 />
               </>
             )}
+            {page === "Xodimlar" && isOwner && <OwnerTeam storeId={grant.id} />}
             {page === "Sozlamalar" && (
               <>
+                <View style={s.list}>
+                  <Text style={s.bold}>Hisob va do‘kon</Text>
+                  <Text style={s.caption}>{email}</Text>
+                  <Text style={s.caption}>
+                    Obuna:{" "}
+                    {new Date(grant.valid_until).toLocaleDateString("uz-UZ")}
+                  </Text>
+                  {offline && (
+                    <Text style={s.caption}>
+                      Vaqtinchalik internetsiz rejim. Internetni qayta ulang.
+                    </Text>
+                  )}
+                  {isOwner && (
+                    <Button
+                      title="Xodimlar · kassirlar"
+                      onPress={() => navigate("Xodimlar")}
+                    />
+                  )}
+                  <Button
+                    title="Do‘konni almashtirish"
+                    tone="light"
+                    onPress={() => accountExit(onSwitch)}
+                  />
+                  <Button
+                    title="Hisobdan chiqish"
+                    tone="danger"
+                    onPress={() => accountExit(onLogout)}
+                  />
+                </View>
                 <Pressable
                   accessibilityRole="button"
                   style={[u.panel, u.row]}
@@ -2319,74 +2500,108 @@ export default function App() {
                   </View>
                   <UIIcon name="chevron" />
                 </Pressable>
-                <Pressable
-                  accessibilityRole="button"
-                  style={[u.panel, u.row]}
-                  onPress={() => navigate("Yaroqlilik muddati")}
-                >
-                  <UIIcon name="calendar" />
-                  <Text style={{ ...s.bold, flex: 1 }}>Yaroqlilik muddati</Text>
-                  <UIIcon name="chevron" />
-                </Pressable>
-                <View style={s.list}>
-                  <View style={s.row}>
-                    <View style={{ flex: 1 }}>
-                      <Text style={s.bold}>Rasmlarni internetdan qidirish</Text>
+                {isOwner && (
+                  <>
+                    <Pressable
+                      accessibilityRole="button"
+                      style={[u.panel, u.row]}
+                      onPress={() => navigate("Yaroqlilik muddati")}
+                    >
+                      <UIIcon name="calendar" />
+                      <Text style={{ ...s.bold, flex: 1 }}>
+                        Yaroqlilik muddati
+                      </Text>
+                      <UIIcon name="chevron" />
+                    </Pressable>
+                    <View style={s.list}>
+                      <View style={s.row}>
+                        <View style={{ flex: 1 }}>
+                          <Text style={s.bold}>
+                            Rasmlarni internetdan qidirish
+                          </Text>
+                          <Text style={s.caption}>
+                            Shtrix-kod skanerlanganda ochiq Open Food Facts
+                            katalogidan qidirish.
+                          </Text>
+                        </View>
+                        <Switch
+                          accessibilityLabel="Rasmlarni avtomatik qidirish"
+                          value={catalogAuto}
+                          onValueChange={(enabled) =>
+                            attempt(() => {
+                              setSetting(
+                                db,
+                                "catalogAuto",
+                                enabled ? "on" : "off",
+                              );
+                              catalogAutoRef.current = enabled;
+                              setCatalogAuto(enabled);
+                            })
+                          }
+                        />
+                      </View>
                       <Text style={s.caption}>
-                        Shtrix-kod skanerlanganda ochiq Open Food Facts
-                        katalogidan qidirish.
+                        Faqat haqiqiy xalqaro shtrix-kod yuboriladi. Do‘kon
+                        narxi, savdolar, shaxsiy rasmlar yuborilmaydi. OFF
+                        tasvirlari CC BY-SA 3.0; katalog to‘liq emas. O‘z
+                        rasmlaringiz mahalliy SQLite bazasida saqlanadi.
+                      </Text>
+                      <Button
+                        tone="light"
+                        title="Open Food Facts · tasvirlar manbasi"
+                        onPress={() =>
+                          Linking.openURL(
+                            "https://world.openfoodfacts.org/",
+                          ).catch(() => Alert.alert("Havola ochilmadi"))
+                        }
+                      />
+                    </View>
+                    <View style={s.list}>
+                      <Text style={s.bold}>Ma’lumotlar</Text>
+                      <Button
+                        title={
+                          exportBusy
+                            ? "Tayyorlanmoqda…"
+                            : "SQLite zaxira nusxasini saqlash"
+                        }
+                        disabled={exportBusy}
+                        onPress={() => runExport(() => shareBackup(db))}
+                      />
+                      <Text style={s.caption}>
+                        Zaxira faylini o‘zingiz ishonadigan joyga saqlang.
+                      </Text>
+                      <Text style={s.caption}>
+                        Kunlik savdolar, qaytarishlar va ombor ushbu telefondagi
+                        SQLite bazasida saqlanadi. Ilovani o‘chirish yoki
+                        ma’lumotlarini tozalash ularni yo‘qotishi mumkin.
                       </Text>
                     </View>
-                    <Switch
-                      accessibilityLabel="Rasmlarni avtomatik qidirish"
-                      value={catalogAuto}
-                      onValueChange={(enabled) =>
-                        attempt(() => {
-                          setSetting(db, "catalogAuto", enabled ? "on" : "off");
-                          catalogAutoRef.current = enabled;
-                          setCatalogAuto(enabled);
-                        })
-                      }
-                    />
-                  </View>
-                  <Text style={s.caption}>
-                    Faqat haqiqiy xalqaro shtrix-kod yuboriladi. Do‘kon narxi,
-                    savdolar, shaxsiy rasmlar yuborilmaydi. OFF tasvirlari CC
-                    BY-SA 3.0; katalog to‘liq emas. O‘z rasmlaringiz mahalliy
-                    SQLite bazasida saqlanadi.
-                  </Text>
-                  <Button
-                    tone="light"
-                    title="Open Food Facts · tasvirlar manbasi"
-                    onPress={() =>
-                      Linking.openURL("https://world.openfoodfacts.org/").catch(
-                        () => Alert.alert("Havola ochilmadi"),
-                      )
-                    }
-                  />
-                </View>
-                <View style={s.list}>
-                  <Text style={s.bold}>Ma’lumotlar</Text>
-                  <Button
-                    title={
-                      exportBusy
-                        ? "Tayyorlanmoqda…"
-                        : "SQLite zaxira nusxasini saqlash"
-                    }
-                    disabled={exportBusy}
-                    onPress={() => runExport(() => shareBackup(db))}
-                  />
-                  <Text style={s.caption}>
-                    Zaxira faylini o‘zingiz ishonadigan joyga saqlang. Ilova
-                    orqali avtomatik tiklash hali mavjud emas.
-                  </Text>
-                  <Text style={s.caption}>
-                    Kunlik savdolar, qaytarishlar va ombor ushbu telefondagi
-                    SQLite bazasida saqlanadi. Ilovani o‘chirish yoki
-                    ma’lumotlarini tozalash ularni yo‘qotishi mumkin. Bulutga
-                    zaxiralash hali ulanmagan.
-                  </Text>
-                </View>
+                    <View style={s.list}>
+                      <Text style={s.bold}>Bulut zaxirasi</Text>
+                      <Text style={s.caption}>
+                        Faqat shu do‘kon egasi. Internet kerak. Oxirgi nusxa, 6
+                        MB gacha; jonli sinxronizatsiya emas.
+                      </Text>
+                      <Button
+                        title="Bulutga zaxiralash"
+                        disabled={cloudBusy || offline}
+                        onPress={() => confirmCloud("upload")}
+                      />
+                      <Button
+                        title="Bulutdan tiklash"
+                        tone="light"
+                        disabled={cloudBusy || offline}
+                        onPress={() => confirmCloud("restore")}
+                      />
+                      <Button
+                        title="Eski 0.8 bazasini ko‘chirish"
+                        tone="light"
+                        disabled={cloudBusy}
+                        onPress={() => confirmCloud("legacy")}
+                      />
+                    </View>
+                  </>
+                )}
               </>
             )}
           </ScrollView>
@@ -2446,27 +2661,31 @@ export default function App() {
                   <Text style={s.caption}>Jami</Text>
                   <Text style={s.bold}>{money(subtotal)}</Text>
                 </View>
-                <Pressable
-                  onPress={() => {
-                    closeScanner();
-                    setDiscountOpen(true);
-                  }}
-                  disabled={!lines.length}
-                >
-                  <Text style={s.caption}>Chegirma ✎</Text>
-                  <Text style={[s.bold, { color: green }]}>
-                    {money(discount)}
-                  </Text>
-                </Pressable>
+                {isOwner && (
+                  <Pressable
+                    onPress={() => {
+                      closeScanner();
+                      setDiscountOpen(true);
+                    }}
+                    disabled={!lines.length}
+                  >
+                    <Text style={s.caption}>Chegirma ✎</Text>
+                    <Text style={[s.bold, { color: green }]}>
+                      {money(discount)}
+                    </Text>
+                  </Pressable>
+                )}
                 <View style={{ alignItems: "flex-end" }}>
                   <Text style={s.caption}>To‘lovga</Text>
                   <Text style={s.bold}>{money(total)}</Text>
                 </View>
               </View>
               <View style={s.row}>
-                <Pressable onPress={() => navigate("Hisobot")}>
-                  <Text style={s.caption}>↶ Mahsulotni qaytarish</Text>
-                </Pressable>
+                {isOwner && (
+                  <Pressable onPress={() => navigate("Hisobot")}>
+                    <Text style={s.caption}>↶ Mahsulotni qaytarish</Text>
+                  </Pressable>
+                )}
                 <Text style={{ fontWeight: "800", fontSize: 20, color: ink }}>
                   {money(total)}
                 </Text>
@@ -2503,46 +2722,49 @@ export default function App() {
                 ["Hisobot", "Hisobot", "chart"],
                 ["Sozlamalar", "Sozlama", "settings"],
               ] as const
-            ).map(([t, label, icon]) => {
-              const selected =
-                page === t ||
-                (t === "Ombor" &&
-                  ["Yaroqlilik muddati", "Ombor tarixi"].includes(page)) ||
-                (t === "Sozlamalar" && page === "Chek printeri") ||
-                (t === "Kassa" && page === "Chek");
-              return (
-                <Pressable
-                  accessibilityRole="button"
-                  accessibilityState={{ selected }}
-                  key={t}
-                  onPress={() => navigate(t)}
-                  style={{
-                    flex: 1,
-                    alignItems: "center",
-                    justifyContent: "center",
-                    paddingVertical: 7,
-                    borderRadius: 9,
-                    backgroundColor: selected ? "#DCEFE5" : "transparent",
-                    gap: 3,
-                  }}
-                >
-                  <UIIcon
-                    name={icon}
-                    color={selected ? green : muted}
-                    size={23}
-                  />
-                  <Text
+            )
+              .filter(([t]) => isOwner || t === "Kassa" || t === "Sozlamalar")
+              .map(([t, label, icon]) => {
+                const selected =
+                  page === t ||
+                  (t === "Ombor" &&
+                    ["Yaroqlilik muddati", "Ombor tarixi"].includes(page)) ||
+                  (t === "Sozlamalar" &&
+                    ["Chek printeri", "Xodimlar"].includes(page)) ||
+                  (t === "Kassa" && page === "Chek");
+                return (
+                  <Pressable
+                    accessibilityRole="button"
+                    accessibilityState={{ selected }}
+                    key={t}
+                    onPress={() => navigate(t)}
                     style={{
-                      fontSize: 11,
-                      fontWeight: selected ? "800" : "500",
-                      color: selected ? green : ink,
+                      flex: 1,
+                      alignItems: "center",
+                      justifyContent: "center",
+                      paddingVertical: 7,
+                      borderRadius: 9,
+                      backgroundColor: selected ? "#DCEFE5" : "transparent",
+                      gap: 3,
                     }}
                   >
-                    {label}
-                  </Text>
-                </Pressable>
-              );
-            })}
+                    <UIIcon
+                      name={icon}
+                      color={selected ? green : muted}
+                      size={23}
+                    />
+                    <Text
+                      style={{
+                        fontSize: 11,
+                        fontWeight: selected ? "800" : "500",
+                        color: selected ? green : ink,
+                      }}
+                    >
+                      {label}
+                    </Text>
+                  </Pressable>
+                );
+              })}
           </View>
         </KeyboardAvoidingView>
         <Sheet visible={expiryCamera} onClose={closeExpiryScanner}>
@@ -3106,7 +3328,19 @@ export default function App() {
             }
           />
         </Sheet>
-        <Sheet visible={discountOpen} onClose={() => setDiscountOpen(false)}>
+        <Modal transparent visible={cloudBusy} onRequestClose={() => {}}>
+          <View style={[s.overlay, { justifyContent: "center", padding: 24 }]}>
+            <View style={s.list}>
+              <ActivityIndicator size="large" color={green} />
+              <Text style={s.bold}>Ma’lumotlar tayyorlanmoqda…</Text>
+              <Text style={s.caption}>Amal tugaguncha kuting.</Text>
+            </View>
+          </View>
+        </Modal>
+        <Sheet
+          visible={isOwner && discountOpen}
+          onClose={() => setDiscountOpen(false)}
+        >
           <Text style={s.title}>Chegirma</Text>
           <Text style={s.caption}>Jami {money(subtotal)}</Text>
           <TextInput
