@@ -5,7 +5,11 @@
     "version": "1.0.0",
     "orientation": "portrait",
     "android": {
-      "package": "uz.tezkassa.app"
+      "package": "uz.tezkassa.app",
+      "adaptiveIcon": {
+        "foregroundImage": "./assets/tezkassa.png",
+        "backgroundColor": "#005443"
+      }
     },
     "plugins": [
       "expo-sqlite",
@@ -36,6 +40,7 @@
           "_ipps._tcp"
         ]
       }
-    }
+    },
+    "icon": "./assets/tezkassa.png"
   }
 }
