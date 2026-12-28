@@ -1,7 +1,8 @@
+import { gross, detail, labelPayload } from "./units.ts";
 import { requireOptionalNativeModule } from "expo";
 import { PermissionsAndroid, Platform, Linking } from "react-native";
 import QRCode from "qrcode";
-import type { Receipt } from "./ledger";
+import type { Receipt, Product } from "./ledger";
 import { money } from "./receipt-format";
 import { ensureJobActive } from "./print-job";
 export type PrinterDevice = { name: string; address: string };
@@ -60,12 +61,6 @@ export async function printBluetooth(
   r: Receipt,
   signal?: AbortSignal,
 ) {
-  const q = QRCode.create("TEZKASSA:" + r.id, { errorCorrectionLevel: "M" });
-  const rows = Array.from({ length: q.modules.size }, (_, y) =>
-    Array.from({ length: q.modules.size }, (_, x) =>
-      q.modules.get(y, x) ? "1" : "0",
-    ).join(""),
-  );
   const text = [
     "TEZKASSA",
     "FISKAL CHEK EMAS",
@@ -73,10 +68,7 @@ export async function printBluetooth(
     "Chek № " + r.id,
     new Date(r.time).toLocaleString("uz-UZ", { timeZone: "Asia/Tashkent" }),
     "----------------------------",
-    ...r.lines.flatMap((l) => [
-      l.name,
-      l.stock + " × " + money(l.price) + " = " + money(l.stock * l.price),
-    ]),
+    ...r.lines.flatMap((l) => [l.name, detail(l) + " = " + money(gross(l))]),
     "----------------------------",
     "Jami: " + money(r.subtotal ?? r.total),
     "Chegirma: " + money(r.discount ?? 0),
@@ -86,6 +78,37 @@ export async function printBluetooth(
     "Xaridingiz uchun rahmat!",
     "Ichki chek kodi",
   ].join("\n");
+  await printRaster(p, text, "TEZKASSA:" + r.id, signal);
+}
+export function printLabelBluetooth(
+  p: PrinterConfig,
+  item: Product,
+  signal: AbortSignal,
+) {
+  return printRaster(
+    p,
+    item.name +
+      "\n" +
+      money(item.price) +
+      " / " +
+      (item.unit || "dona") +
+      "\nTEZKASSA · Ichki kod",
+    labelPayload(item),
+    signal,
+  );
+}
+async function printRaster(
+  p: PrinterConfig,
+  text: string,
+  payload: string,
+  signal?: AbortSignal,
+) {
+  const q = QRCode.create(payload, { errorCorrectionLevel: "M" });
+  const rows = Array.from({ length: q.modules.size }, (_, y) =>
+    Array.from({ length: q.modules.size }, (_, x) =>
+      q.modules.get(y, x) ? "1" : "0",
+    ).join(""),
+  );
   if (!(await (await ready(signal)).print(p.address, text, rows, p.width)))
     throw Error("Printer chekni qabul qilmadi");
 }

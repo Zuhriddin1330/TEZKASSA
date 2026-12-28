@@ -621,3 +621,146 @@ assert.equal(kv.size, 0);
 console.log(
   "OK: isolated local databases, bounded offline access, atomic secure session storage",
 );
+
+// 1.0: quantities are stored as integer pieces, grams, millilitres or millimetres.
+{
+  const {
+    parseQty,
+    qty,
+    amount,
+    gross,
+    scanCode,
+    findCode,
+    popular,
+    stockText,
+  } = await import("./units.ts");
+  const { receiptRows } = await import("./receipt-pdf.ts");
+  const shop = adapt(new DatabaseSync(":memory:"));
+  initialize(shop);
+  const fruit = {
+    code: "0000012345678901234567",
+    internal: 1,
+    name: "Olma",
+    unit: "kg",
+    cost: 9000,
+    price: 12000,
+    stock: 20000,
+  };
+  const cola = {
+    code: code08,
+    name: "Kola",
+    unit: "dona",
+    cost: 9000,
+    price: 12000,
+    stock: 60,
+    packSize: 6,
+    packKind: "blok",
+    packCode: "666666",
+    packPrice: 68000,
+  };
+  add(shop, fruit, "", png08);
+  add(shop, cola);
+  initialize(shop);
+  assert.equal(localPhoto(shop, fruit.code).data, png08);
+  assert.equal(parseQty(fruit, "0,5"), 500);
+  assert.equal(parseQty({ unit: "l" }, "1.125"), 1125);
+  assert.equal(parseQty({ unit: "m" }, "0.001"), 1);
+  for (const bad of ["1.0012", "-3", "1e3", "NaN", ""])
+    assert.throws(() => parseQty(fruit, bad));
+  assert.throws(() => parseQty(cola, "0.5"));
+  assert.equal(qty(fruit, 250), "0,25 kg");
+  assert.equal(amount(fruit, 500, 12000), 6000);
+  assert.equal(inventorySummary(products(shop)).cost, 720000);
+  assert.equal(stockText(products(shop)), "60 dona · 20 kg");
+  assert.equal(scanCode("https://example.com", "qr"), "");
+  assert.equal(scanCode("TEZKASSA:receipt", "qr"), "");
+  assert.equal(scanCode("123", "datamatrix"), "");
+  assert.equal(
+    scanCode("https://id.gs1.org/01/03017620422003/21/XYZ", "qr"),
+    "03017620422003",
+  );
+  assert.equal(
+    findCode(products(shop), scanCode("]d2010301762042200321XYZ", "datamatrix"))
+      .code,
+    cola.code,
+  );
+  assert.equal(findCode(products(shop), cola.packCode).code, cola.code);
+  assert.throws(() => add(shop, { ...fruit, code: "666666" }));
+  assert.throws(() =>
+    add(shop, { ...cola, code: "333", packCode: fruit.code }),
+  );
+  assert.throws(() =>
+    add(shop, { ...cola, code: "03017620422003", packCode: "777" }),
+  );
+  assert.throws(() =>
+    sell(shop, "oversell", { [cola.code]: 6 }, 999999, 0, { [cola.code]: 2 }),
+  );
+  let basket = changeQuantity(emptyCheckout("pack-test"), cola, 6, 1);
+  basket = changeQuantity(basket, cola, 1);
+  basket = changeQuantity(basket, fruit, 500);
+  assert.equal(gross(cola, 7, 1), 80000);
+  const sale = sell(shop, basket.id, basket.basket, 100000, 1001, basket.packs);
+  assert.equal(sale.total, 84999);
+  assert.equal(sale.profit, 17499);
+  assert.equal(findCode(products(shop), fruit.code).stock, 19500);
+  assert.equal(findCode(products(shop), cola.code).stock, 53);
+  assert.ok(receiptRows(sale).some((row) => row.text?.includes("0,5 kg")));
+  assert.ok(receiptHtml(sale).includes("1 blok (6 dona)"));
+  assert.equal(popular(products(shop), [sale], [])[0].code, cola.code);
+  const ret = [
+    refund(shop, "r1", sale.id, fruit.code, 123),
+    refund(shop, "r2", sale.id, fruit.code, 377),
+    refund(shop, "r3", sale.id, cola.code, 3),
+    refund(shop, "r4", sale.id, cola.code, 4),
+  ];
+  assert.equal(
+    ret.reduce((a, b) => a + b.amount, 0),
+    sale.total,
+  );
+  assert.equal(
+    ret.reduce((a, b) => a + b.profit, 0),
+    sale.profit,
+  );
+  assert.equal(findCode(products(shop), fruit.code).stock, 20000);
+  assert.throws(() => refund(shop, "r5", sale.id, fruit.code, 1));
+  writeOff(shop, "w1", fruit.code, 250, "Yo‘qotish");
+  assert.equal(
+    dailyReports([], [], [], storeDate(Date.now()), movements(shop))[0].loss,
+    2250,
+  );
+  restock(shop, fruit.code, 250, "r6");
+  assert.equal(findCode(products(shop), fruit.code).stock, 20000);
+  editProduct(shop, cola.code, {
+    name: cola.name,
+    price: 12000,
+    cost: 9000,
+    pack: { packKind: "quti", packCode: "55", packPrice: 110000, packSize: 10 },
+  });
+  assert.equal(findCode(products(shop), "55").packSize, 10);
+  assert.equal(findCode(products(shop), "666666"), undefined);
+  assert.equal(gross(sale.lines.find((l) => l.code === cola.code)), 80000);
+  shop.close();
+  console.log(
+    "OK: fractional quantities, photos, mixed pack pricing, proportional refunds, low stock, GS1 scans and history",
+  );
+}
+{
+  const { createLabelPdf } = await import("./receipt-pdf.ts");
+  const { scanCode, labelPayload } = await import("./units.ts");
+  const testItem = {
+    name: "Tandir non",
+    unit: "dona",
+    code: "00000000001234567890",
+    price: 4000,
+    stock: 2,
+    cost: 3000,
+  };
+  assert.equal(scanCode(labelPayload(testItem), "qr"), testItem.code);
+  assert.equal(
+    scanCode("https://malformed.invalid/01/03017620422003", "qr"),
+    "",
+  );
+  for (const width of [58, 80])
+    assert.ok((await createLabelPdf(testItem, width)).length > 500);
+  console.log("OK: 58/80 mm QR label PDF and item scan round trip");
+}

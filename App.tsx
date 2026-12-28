@@ -1,3 +1,23 @@
+import { Platform } from "react-native";
+import * as Print from "expo-print";
+import {
+  amount,
+  decimal,
+  detail,
+  findCode,
+  gross,
+  low,
+  parseQty,
+  popular,
+  qty as quantityText,
+  safeQty,
+  sameCode,
+  scale,
+  scanCode,
+  stockText,
+  type Unit,
+} from "./units";
+import { Choices, PackFields, SalePicker, newOptions } from "./selling-ui";
 import React, { useState, useRef, useEffect, useCallback } from "react";
 import {
   Alert,
@@ -53,7 +73,13 @@ import {
   newId,
   type Checkout,
 } from "./checkout-state";
-import { money, receiptQR, printReceipt, shareReceipt } from "./receipt";
+import {
+  money,
+  receiptQR,
+  printReceipt,
+  printLabel,
+  shareReceipt,
+} from "./receipt";
 import { boundedJob, ensureJobActive } from "./print-job";
 import { dailyReports, inventorySummary, storeDate } from "./daily-report";
 import { expiryDate, expiryStatus, type ExpiryStatus } from "./expiry";
@@ -74,6 +100,7 @@ import {
   pairedPrinters,
   checkPrinter,
   printBluetooth,
+  printLabelBluetooth,
   type PrinterConfig,
   type PrinterDevice,
 } from "./printer";
@@ -486,7 +513,7 @@ function StoreApp({
     }
     removeLock.current = false;
     removeId.current = newId();
-    setRemoveQty(batch ? String(batch.quantity) : "");
+    setRemoveQty(batch ? decimal(batch, batch.quantity) : "");
     setRemoveReason(
       batch && expiryStatus(batch.date, today) === "expired"
         ? "Muddati o‘tgan"
@@ -498,12 +525,11 @@ function StoreApp({
   function saveRemoval() {
     if (!remove || removeLock.current) return;
     const p = remove;
-    const qty = Number(removeQty);
+    const qty = safeQty(p, removeQty);
     const reason = removeReason.trim();
     const archiveAll = removeArchive;
     const id = removeId.current;
     if (
-      !/^\d+$/.test(removeQty) ||
       !Number.isSafeInteger(qty) ||
       qty <= 0 ||
       qty > (removeBatch?.quantity ?? p.stock) ||
@@ -515,11 +541,11 @@ function StoreApp({
     }
     Alert.alert(
       "Hisobdan chiqarish",
-      qty +
-        " dona " +
+      quantityText(p, qty) +
+        " " +
         p.name +
         " · tannarx " +
-        money(qty * p.cost) +
+        money(amount(p, qty, p.cost)) +
         (archiveAll ? " · mahsulot arxivlanadi." : ""),
       [
         { text: "Bekor qilish", style: "cancel" },
@@ -560,6 +586,15 @@ function StoreApp({
   function openEdit(p: Product) {
     editLock.current = false;
     setEditForm({ name: p.name, price: String(p.price), cost: String(p.cost) });
+    setEditPack({
+      ...newOptions,
+      kind: p.packKind || "dona",
+      size: String(p.packSize || ""),
+      code: p.packCode || "",
+      price: String(p.packPrice || ""),
+    });
+    setCategory(p.category || "");
+    setFavorite(!!p.favorite);
     setEditing(p);
   }
   function openHistory(code = "") {
@@ -568,6 +603,24 @@ function StoreApp({
     navigate("Ombor tarixi");
   }
 
+  const ios = Platform.OS === "ios";
+  const [air, setAir] = useState<Print.Printer | undefined>(() => {
+    if (!ios) return;
+    try {
+      const a = JSON.parse(getSetting(db, "airPrint") || "null");
+      if (a && typeof a.name === "string" && typeof a.url === "string" && a.url)
+        return a;
+    } catch {}
+  });
+  function selectAir(value?: Print.Printer) {
+    setSetting(db, "airPrint", JSON.stringify(value ?? null));
+    setAir(value);
+    setPrinterStatus(
+      value
+        ? "Printer tanlandi. Sinov chekini chiqaring."
+        : "Printer tanlovi bekor qilindi.",
+    );
+  }
   const [devices, setDevices] = useState<PrinterDevice[]>([]);
   const [printer, setPrinter] = useState<PrinterConfig | undefined>(() => {
     try {
@@ -606,6 +659,26 @@ function StoreApp({
       setPrinterBusy(false);
     }
   };
+  function label(item: Product) {
+    if (!isOwner || printerLock.current || printLock.current) return;
+    void runPrinter(async (signal) => {
+      try {
+        if (directPrinterAvailable && printer)
+          await printLabelBluetooth(printer, item, signal);
+        else
+          await printLabel(
+            item,
+            printerWidth === 576 ? 80 : 58,
+            signal,
+            air?.url,
+          );
+        ensureJobActive(signal);
+        Alert.alert("QR yorliq", "Chop etish so‘rovi yuborildi.");
+      } catch (e) {
+        if (!signal.aborted) Alert.alert("Yorliq chiqarilmadi", String(e));
+      }
+    });
+  }
   function refreshPrinterList() {
     setPrinterListOpened(true);
     void runPrinter(async (signal) => {
@@ -665,6 +738,35 @@ function StoreApp({
   function patch(next: Partial<Checkout>) {
     update({ ...current.current, ...next });
   }
+  const [category, setCategory] = useState("");
+  const [favorite, setFavorite] = useState(false);
+  function groupFields() {
+    return (
+      <View style={{ gap: 8 }}>
+        <Text style={s.caption}>Kategoriya (ixtiyoriy)</Text>
+        <TextInput
+          style={s.input}
+          value={category}
+          maxLength={50}
+          placeholder="Masalan, Mevalar"
+          onChangeText={setCategory}
+        />
+        <View style={s.row}>
+          <Text style={s.bold}>Tez tanlashga qo‘shish</Text>
+          <Switch
+            accessibilityLabel="Tez tanlashga qo‘shish"
+            value={favorite}
+            onValueChange={setFavorite}
+          />
+        </View>
+      </View>
+    );
+  }
+  const [editPack, setEditPack] = useState(newOptions);
+  const [opt, setOpt] = useState(newOptions);
+  const scanPack = useRef(false);
+  const [inPack, setInPack] = useState(false);
+  const [picking, setPicking] = useState<{ p: Product; subtract: boolean }>();
   const [form, setForm] = useState(blank);
   const [adding, setAdding] = useState(false);
   const [formCamera, setFormCamera] = useState(false);
@@ -696,7 +798,7 @@ function StoreApp({
   const returnLock = useRef(false);
   const lines = items.filter((p) => state.basket[p.code] > 0);
   const subtotal = lines.reduce(
-    (a, p) => a + p.price * state.basket[p.code],
+    (a, p) => a + gross(p, state.basket[p.code], state.packs?.[p.code] || 0),
     0,
   );
   const discount = Number(state.discount) || 0,
@@ -708,8 +810,10 @@ function StoreApp({
   useEffect(() => setExpiryLimit(40), [expiryQuery, expiryFilter]);
   const filtered = items.filter(
     (p) =>
-      p.name.toLowerCase().includes(state.query.toLowerCase()) ||
-      p.code.includes(state.query),
+      p.name.toLowerCase().includes(state.query.trim().toLowerCase()) ||
+      !!p.category?.toLowerCase().includes(state.query.trim().toLowerCase()) ||
+      p.code.includes(state.query) ||
+      !!p.packCode?.includes(state.query),
   );
   function attempt(fn: () => void) {
     try {
@@ -728,7 +832,22 @@ function StoreApp({
     setBatches(expiryBatches(db));
     setToday(storeDate(Date.now()));
   }
-  function change(p: Product, n: number) {
+  const best = React.useMemo(
+    () => popular(items, sales, returns),
+    [items, sales, returns],
+  );
+  function chooseSale(p: Product, subtract = false) {
+    if (scale(p) > 1 || (!subtract && p.packSize)) {
+      closeScanner();
+      setPicking({ p, subtract });
+      return;
+    }
+    const k = current.current.packs?.[p.code] || 0;
+    if (subtract && k && current.current.basket[p.code] === k * p.packSize!)
+      change(p, -p.packSize!, -1);
+    else change(p, subtract ? -1 : 1);
+  }
+  function change(p: Product, n: number, k = 0) {
     attempt(() => {
       if (
         n > 0 &&
@@ -739,7 +858,9 @@ function StoreApp({
         )
       )
         throw Error("Muddati o‘tgan partiya bor. Omborda tekshiring.");
-      update(changeQuantity(current.current, p, n));
+      const next = changeQuantity(current.current, p, n, k);
+      gross(p, next.basket[p.code] || 0, next.packs?.[p.code] || 0);
+      update(next);
       if (n > 0) lookupPhoto(p.code);
     });
   }
@@ -780,10 +901,13 @@ function StoreApp({
     if (expiryScanLock.current) return;
     closeExpiryScanner();
     if (!/^\d{1,32}$/.test(data)) {
-      Alert.alert("Raqamli shtrix-kod kerak");
+      Alert.alert(
+        "Mahsulot kodi aniqlanmadi. Shtrix-kod yoki GTIN ni skanerlang.",
+      );
       return;
     }
     setExpiryFilter("all");
+    data = findCode(items, data)?.code ?? data;
     setExpiryQuery(data);
     if (!batches.some((b) => b.code === data))
       Alert.alert(
@@ -794,7 +918,7 @@ function StoreApp({
   function openBatch(b: ExpiryBatch) {
     setBatchEdit(b);
     setBatchDate(b.date);
-    setBatchQty(String(b.quantity));
+    setBatchQty(decimal(b, b.quantity));
   }
   function navigate(tab: string) {
     if (
@@ -877,22 +1001,26 @@ function StoreApp({
       );
       return;
     }
+    if (scanPack.current) {
+      scanPack.current = false;
+      setOpt((prev) => ({ ...prev, code: data }));
+      return;
+    }
+    const known = findCode([...items, ...archived], data);
+    if (known) {
+      Alert.alert(
+        "Mahsulot omborda mavjud",
+        known.name +
+          " · " +
+          quantityText(known, known.stock) +
+          ". Qo‘shimcha kirim uchun «+ Kirim»ni tanlang.",
+      );
+      return;
+    }
     photoJob.current++;
     setFormPhoto(undefined);
     setForm((prev) => ({ ...prev, code: data }));
     lookupPhoto(data);
-    const existing = [...products(db), ...archivedProducts(db)].find(
-      (p) => p.code === data,
-    );
-    if (existing) {
-      Alert.alert(
-        "Mahsulot omborda mavjud",
-        existing.name +
-          " · " +
-          existing.stock +
-          " dona. Takroriy mahsulot saqlanmaydi.",
-      );
-    }
   }
   function addForm(code = "", fromScan = false) {
     if (!isOwner) {
@@ -906,6 +1034,10 @@ function StoreApp({
     closeFormScanner();
     photoJob.current++;
     setFormPhoto(undefined);
+    setCategory("");
+    setFavorite(false);
+    setOpt(newOptions);
+    scanPack.current = false;
     setForm({ ...blank, code });
     if (code) lookupPhoto(code);
     setScanAdd(fromScan);
@@ -926,21 +1058,27 @@ function StoreApp({
       Alert.alert("Kamera ochilmadi");
     }
   }
-  function scanned(code: string) {
+  function scanned(code: string, type: string) {
     if (scanLock.current) return;
     scanLock.current = true;
     setArmed(false);
     if (!/^\d{1,32}$/.test(code)) {
-      Alert.alert("Raqamli shtrix-kod kerak");
+      Alert.alert(
+        "Mahsulot kodi aniqlanmadi. Shtrix-kod yoki GTIN ni skanerlang.",
+      );
       return;
     }
-    const p = items.find((i) => i.code === code);
+    const p = findCode(items, code);
     if (p) {
-      change(p, 1);
+      if (sameCode(p.packCode || "", code)) change(p, p.packSize!, 1);
+      else if (scale(p) > 1) chooseSale(p);
+      else change(p, 1);
       setLastScanned(p.code);
       lookupPhoto(p.code);
       patch({ query: "" });
-    } else addForm(code, true);
+    } else if (type === "qr" || type === "datamatrix")
+      Alert.alert("Kod omborda yo‘q", "Avval mahsulotni omborga kiriting.");
+    else addForm(code, true);
   }
   function accountExit(action: () => void) {
     if (cloudLock.current) return;
@@ -975,6 +1113,7 @@ function StoreApp({
         setLastScanned("");
         setPhotoRevision((n) => n + 1);
         setPrinter(undefined);
+        setAir(undefined);
         setPrinterWidth(384);
         setPrinterVerified(false);
         setPrinterStatus("");
@@ -1017,6 +1156,7 @@ function StoreApp({
         snapshot.basket,
         parseMoney(snapshot.cash),
         parseMoney(snapshot.discount),
+        snapshot.packs,
       );
       update(emptyCheckout());
       setLastScanned("");
@@ -1066,6 +1206,7 @@ function StoreApp({
               snapshot,
               printerWidth === 576 ? 80 : 58,
               signal,
+              air?.url,
             );
           else
             await shareReceipt(
@@ -1081,7 +1222,9 @@ function StoreApp({
         kind === "bluetooth"
           ? "Chek printerga yuborildi. Qog‘oz chiqqanini tekshiring."
           : kind === "print"
-            ? "Android chop etish oynasi ochildi. Printerni tanlab tasdiqlang."
+            ? ios
+              ? "AirPrint so‘rovi yuborildi. Chekni tekshiring."
+              : "Android chop etish oynasi ochildi. Printerni tanlab tasdiqlang."
             : "PDF ulashish oynasi yakunlandi.",
       );
     } catch (e) {
@@ -1170,7 +1313,7 @@ function StoreApp({
         returnLine.receipt,
         returnLine.product.code,
         returned(returnLine.receipt, returnLine.product),
-        parseMoney(returnQty),
+        parseQty(returnLine.product, returnQty),
       ).amount;
     } catch {}
   }
@@ -1384,7 +1527,27 @@ function StoreApp({
                   <Text style={{ color: "#b8dacf", fontSize: 14 }}>
                     SAVAT / {lines.length} xil mahsulot
                   </Text>
-                  <Text style={s.heroAmount}>{money(total)}</Text>
+                  <View style={s.row}>
+                    <Text style={[s.heroAmount, { flex: 1 }]}>
+                      {money(total)}
+                    </Text>
+                    <Pressable
+                      accessibilityRole="button"
+                      accessibilityLabel="Chek printerini ulash"
+                      style={{
+                        padding: 10,
+                        backgroundColor: "#23574A",
+                        borderRadius: 12,
+                        alignItems: "center",
+                      }}
+                      onPress={() => navigate("Chek printeri")}
+                    >
+                      <UIIcon name="printer" size={23} color="white" />
+                      <Text style={{ fontSize: 12, color: "white" }}>
+                        Printer
+                      </Text>
+                    </Pressable>
+                  </View>
                   {camera ? (
                     <>
                       <View style={s.camera}>
@@ -1397,10 +1560,16 @@ function StoreApp({
                               "upc_a",
                               "upc_e",
                               "code128",
+                              "itf14",
+                              "qr",
+                              "datamatrix",
                             ],
                           }}
                           onBarcodeScanned={
-                            armed ? ({ data }) => scanned(data) : undefined
+                            armed
+                              ? ({ data, type }) =>
+                                  scanned(scanCode(data, type), type)
+                              : undefined
                           }
                         />
                         <View pointerEvents="none" style={s.scanFrame} />
@@ -1428,7 +1597,7 @@ function StoreApp({
                   ) : (
                     <Button
                       tone="dark"
-                      title="▥  Shtrix-kodni skanerlash"
+                      title="▥  Shtrix-kod / QR / Data Matrix"
                       onPress={startScan}
                     />
                   )}
@@ -1460,10 +1629,13 @@ function StoreApp({
                               color: ink,
                             }}
                           >
-                            {money(p.price)}
+                            {money(p.price)} / {p.unit || "dona"}
+                            {p.packSize
+                              ? " · " + money(p.packPrice!) + "/" + p.packKind
+                              : ""}
                           </Text>
                           <Text style={s.caption}>
-                            Savatda {state.basket[p.code] ?? 0} dona
+                            Savatda {quantityText(p, state.basket[p.code] ?? 0)}
                           </Text>
                           {!!photoMessages[p.code] && !readPhoto(p.code) && (
                             <Text style={s.caption}>
@@ -1479,7 +1651,7 @@ function StoreApp({
                     style={[s.input, { flex: 1 }]}
                     value={state.query}
                     onChangeText={(query) => patch({ query })}
-                    placeholder="Nom yoki shtrix-kod"
+                    placeholder="Nom, kod, kategoriya"
                     placeholderTextColor={muted}
                   />
                   {isOwner && (
@@ -1492,6 +1664,31 @@ function StoreApp({
                     />
                   )}
                 </View>
+                {isOwner &&
+                  !state.query &&
+                  !lines.length &&
+                  (inv.empty.length > 0 || inv.low.length > 0) && (
+                    <Pressable
+                      style={[
+                        s.row,
+                        {
+                          backgroundColor: "#FFF3DE",
+                          padding: 12,
+                          borderRadius: 12,
+                        },
+                      ]}
+                      onPress={() => {
+                        navigate("Ombor");
+                        setStockFilter(inv.empty.length ? "empty" : "low");
+                      }}
+                    >
+                      <Text style={{ color: "#87481D", fontWeight: "700" }}>
+                        Tugagan: {inv.empty.length} · Kam qolgan:{" "}
+                        {inv.low.length}
+                      </Text>
+                      <Text style={s.bold}>Ombor ›</Text>
+                    </Pressable>
+                  )}
                 {state.query !== "" && (
                   <View style={s.list}>
                     {filtered.length ? (
@@ -1501,7 +1698,14 @@ function StoreApp({
                           <View style={{ flex: 1 }}>
                             <Text style={s.bold}>{p.name}</Text>
                             <Text style={s.caption}>
-                              {money(p.price)} · {p.stock} dona
+                              {money(p.price)} / {p.unit || "dona"} ·{" "}
+                              {p.stock ? (
+                                quantityText(p, p.stock)
+                              ) : (
+                                <Text style={{ color: "#a34332" }}>
+                                  Qolmagan
+                                </Text>
+                              )}
                             </Text>
                           </View>
                           <Button
@@ -1509,7 +1713,7 @@ function StoreApp({
                             title="+ Savat"
                             disabled={p.stock <= (state.basket[p.code] ?? 0)}
                             onPress={() => {
-                              change(p, 1);
+                              chooseSale(p);
                               patch({ query: "" });
                             }}
                           />
@@ -1545,11 +1749,20 @@ function StoreApp({
                         <View style={{ flex: 1, gap: 3 }}>
                           <Text style={s.bold}>{p.name}</Text>
                           <Text style={s.caption}>
-                            {p.code} · {state.basket[p.code]} dona
+                            {detail(
+                              p,
+                              state.basket[p.code],
+                              state.packs?.[p.code] || 0,
+                            )}
                           </Text>
                           <Text style={s.amount}>
-                            {money(p.price)} ={" "}
-                            {money(p.price * state.basket[p.code])}
+                            {money(
+                              gross(
+                                p,
+                                state.basket[p.code],
+                                state.packs?.[p.code] || 0,
+                              ),
+                            )}
                           </Text>
                         </View>
                         <View style={{ gap: 6, alignItems: "flex-end" }}>
@@ -1558,15 +1771,17 @@ function StoreApp({
                               small
                               tone="neutral"
                               title="−"
-                              onPress={() => change(p, -1)}
+                              onPress={() => chooseSale(p, true)}
                             />
-                            <Text style={s.bold}>{state.basket[p.code]}</Text>
+                            <Text style={s.bold}>
+                              {decimal(p, state.basket[p.code])}
+                            </Text>
                             <Button
                               small
                               tone="light"
                               title="+"
                               disabled={p.stock <= state.basket[p.code]}
-                              onPress={() => change(p, 1)}
+                              onPress={() => chooseSale(p)}
                             />
                           </View>
                           <Button
@@ -1582,21 +1797,35 @@ function StoreApp({
                 </View>
                 {!state.query && lines.length === 0 && items.length > 0 && (
                   <View style={s.list}>
-                    <Text style={s.bold}>Mahsulotlar</Text>
-                    {items.slice(0, 8).map((p) => (
+                    <Text style={s.bold}>
+                      {sales.length
+                        ? "Tez tanlash · ko‘p sotiladiganlar"
+                        : "Tez tanlash"}
+                    </Text>
+                    {best.length === 0 && (
+                      <Text style={s.caption}>
+                        Omborda sotiladigan mahsulot qolmagan.
+                      </Text>
+                    )}
+                    {best.map((p) => (
                       <View key={p.code} style={s.listRow}>
                         {thumb(p)}
                         <View style={{ flex: 1 }}>
                           <Text style={s.bold}>{p.name}</Text>
                           <Text style={s.caption}>
-                            {money(p.price)} · {p.stock} dona
+                            {money(p.price)} / {p.unit || "dona"} ·{" "}
+                            {p.stock ? (
+                              quantityText(p, p.stock)
+                            ) : (
+                              <Text style={{ color: "#a34332" }}>Qolmagan</Text>
+                            )}
                           </Text>
                         </View>
                         <Button
                           small
                           title="+ Savat"
                           disabled={!p.stock}
-                          onPress={() => change(p, 1)}
+                          onPress={() => chooseSale(p)}
                         />
                       </View>
                     ))}
@@ -1610,7 +1839,7 @@ function StoreApp({
                   <Text style={{ color: "#b8dacf" }}>
                     Ombordagi mahsulotlar
                   </Text>
-                  <Text style={s.heroAmount}>{inv.units} dona</Text>
+                  <Text style={s.heroAmount}>{stockText(items)}</Text>
                   <Text style={{ color: "white" }}>
                     {inv.count} xil · Tugagan: {inv.empty.length} · Kam qolgan:{" "}
                     {inv.low.length}
@@ -1668,7 +1897,7 @@ function StoreApp({
                 />
                 <TextInput
                   style={s.input}
-                  placeholder="Nom yoki shtrix-kod"
+                  placeholder="Nom, kod, kategoriya"
                   value={state.query}
                   onChangeText={(query) => patch({ query })}
                 />
@@ -1677,9 +1906,7 @@ function StoreApp({
                     .filter(
                       (p) =>
                         stockFilter === "all" ||
-                        (stockFilter === "low"
-                          ? p.stock > 0 && p.stock <= 5
-                          : p.stock === 0),
+                        (stockFilter === "low" ? low(p) : p.stock === 0),
                     )
                     .slice(0, stockLimit)
                     .map((p) => (
@@ -1705,17 +1932,28 @@ function StoreApp({
                           <View style={{ flex: 1, gap: 4 }}>
                             <Text style={s.bold}>{p.name}</Text>
                             <Text style={s.caption}>
-                              {p.code} · {p.stock} dona
+                              {p.category ? p.category + " · " : ""}
+                              {p.internal ? "Kodsiz" : p.code} ·{" "}
+                              {quantityText(p, p.stock)}
                             </Text>
                             <Text style={s.amount}>
-                              Sotish: {money(p.price)} · Kelish: {money(p.cost)}
+                              Sotish: {money(p.price)} · Kelish: {money(p.cost)}{" "}
+                              / {p.unit || "dona"}
+                              {p.packSize
+                                ? " · " +
+                                  p.packKind +
+                                  " (" +
+                                  p.packSize +
+                                  ") " +
+                                  money(p.packPrice!)
+                                : ""}
                             </Text>
                             <Text
                               style={{
                                 color:
                                   p.stock === 0
                                     ? "#a34332"
-                                    : p.stock <= 5
+                                    : low(p)
                                       ? "#a06a16"
                                       : green,
                                 fontSize: 12,
@@ -1724,7 +1962,7 @@ function StoreApp({
                             >
                               {p.stock === 0
                                 ? "Tugagan"
-                                : p.stock <= 5
+                                : low(p)
                                   ? "Kam qolgan"
                                   : "Mavjud"}
                             </Text>
@@ -1737,6 +1975,13 @@ function StoreApp({
                             flexWrap: "wrap",
                           }}
                         >
+                          <Button
+                            small
+                            tone="light"
+                            title="QR yorliq"
+                            disabled={printerBusy || busy}
+                            onPress={() => label(p)}
+                          />
                           <Button
                             small
                             tone="light"
@@ -1754,6 +1999,7 @@ function StoreApp({
                             onPress={() => {
                               incomingLock.current = false;
                               incomingId.current = newId();
+                              setInPack(false);
                               setIncomingQty("");
                               setIncomingDate("");
                               setIncoming(p);
@@ -1789,7 +2035,7 @@ function StoreApp({
                               title="+ Savat"
                               disabled={p.stock <= (state.basket[p.code] ?? 0)}
                               onPress={() => {
-                                change(p, 1);
+                                chooseSale(p);
                                 navigate("Kassa");
                                 patch({ query: "" });
                               }}
@@ -1801,9 +2047,7 @@ function StoreApp({
                   {filtered.filter(
                     (p) =>
                       stockFilter === "all" ||
-                      (stockFilter === "low"
-                        ? p.stock > 0 && p.stock <= 5
-                        : p.stock === 0),
+                      (stockFilter === "low" ? low(p) : p.stock === 0),
                   ).length > stockLimit && (
                     <Button
                       tone="light"
@@ -1814,9 +2058,7 @@ function StoreApp({
                   {!filtered.some(
                     (p) =>
                       stockFilter === "all" ||
-                      (stockFilter === "low"
-                        ? p.stock > 0 && p.stock <= 5
-                        : p.stock === 0),
+                      (stockFilter === "low" ? low(p) : p.stock === 0),
                   ) && <Text style={s.caption}>Mahsulotlar yo‘q.</Text>}
                 </View>
                 <Button
@@ -1903,12 +2145,13 @@ function StoreApp({
                         }}
                       >
                         {m.quantity > 0 ? "+" : ""}
-                        {m.quantity}
+                        {quantityText(m, m.quantity)}
                       </Text>
                     </View>
                     <Text style={s.caption}>
-                      {movementLabels[m.kind]} · {m.code} · {m.before_stock} →{" "}
-                      {m.after_stock} dona
+                      {movementLabels[m.kind]} · {m.code} ·{" "}
+                      {decimal(m, m.before_stock)} →{" "}
+                      {quantityText(m, m.after_stock)}
                     </Text>
                     <Text style={s.caption}>{m.reason}</Text>
                     <Text style={s.caption}>
@@ -2000,7 +2243,7 @@ function StoreApp({
                 <View style={s.list}>
                   <Text style={s.bold}>Ombor holati</Text>
                   <Text style={s.caption}>
-                    {inv.units} dona · {inv.count} xil mahsulot
+                    {stockText(items)} · {inv.count} xil mahsulot
                   </Text>
                   <Text style={s.amount}>
                     Tugagan: {inv.empty.length} · Kam qolgan: {inv.low.length}
@@ -2013,7 +2256,7 @@ function StoreApp({
                         color: p.stock === 0 ? "#a34332" : "#a06a16",
                       }}
                     >
-                      {p.name} — {p.stock} dona
+                      {p.name} — {quantityText(p, p.stock)}
                     </Text>
                   ))}
                   <Button
@@ -2071,7 +2314,14 @@ function StoreApp({
                   <View style={s.list} key={r.id}>
                     <Text style={s.bold}>− {money(r.amount)}</Text>
                     <Text style={s.caption}>
-                      {r.code} · {r.quantity} dona · Chek {r.sale_id}
+                      {r.code} ·{" "}
+                      {quantityText(
+                        [...items, ...archived].find(
+                          (p) => p.code === r.code,
+                        ) || {},
+                        r.quantity,
+                      )}{" "}
+                      · Chek {r.sale_id}
                     </Text>
                     <Text style={s.caption}>
                       {new Date(r.time).toLocaleString("uz-UZ", {
@@ -2112,16 +2362,14 @@ function StoreApp({
                   <View key={p.code} style={s.listRow}>
                     <View style={{ flex: 1 }}>
                       <Text style={s.bold}>{p.name}</Text>
-                      <Text style={s.caption}>
-                        {p.stock} × {money(p.price)}
-                      </Text>
+                      <Text style={s.caption}>{detail(p)}</Text>
                       {returned(receipt, p) > 0 && (
                         <Text style={s.caption}>
-                          Qaytarildi: {returned(receipt, p)} dona
+                          Qaytarildi: {quantityText(p, returned(receipt, p))}
                         </Text>
                       )}
                     </View>
-                    <Text style={s.bold}>{money(p.stock * p.price)}</Text>
+                    <Text style={s.bold}>{money(gross(p))}</Text>
                   </View>
                 ))}
                 <Text style={s.caption}>
@@ -2152,14 +2400,18 @@ function StoreApp({
                       ? printer
                         ? "Printer · " + printer.name
                         : "Printer tanlanmagan"
-                      : "Android orqali chop etish"}
+                      : ios
+                        ? air?.name || "AirPrint"
+                        : "Android orqali chop etish"}
                   </Text>
                   <Text style={s.caption}>
                     {directPrinterAvailable && printer
                       ? "Tanlangan printerga bevosita yuboriladi."
                       : directPrinterAvailable
                         ? "Sozlamalarda juftlangan printerni tanlang."
-                        : "Expo Go oddiy Bluetooth ESC/POS printeriga bevosita ulanmaydi. Android tanigan printer yoki PDF dan foydalaning."}
+                        : ios
+                          ? "AirPrint yoki PDF orqali chiqarish."
+                          : "Expo Go oddiy Bluetooth ESC/POS printeriga bevosita ulanmaydi. Android tanigan printer yoki PDF dan foydalaning."}
                   </Text>
                   {directPrinterAvailable && (
                     <Button
@@ -2199,7 +2451,15 @@ function StoreApp({
                         onPress={() => {
                           navigate("Hisobot");
                           returnLock.current = false;
-                          setReturnQty("1");
+                          setReturnQty(
+                            decimal(
+                              p,
+                              Math.min(
+                                scale(p),
+                                p.stock - returned(receipt, p),
+                              ),
+                            ),
+                          );
                           setRefundDate("");
                           setReturnLine({ receipt, product: p });
                         }}
@@ -2232,7 +2492,9 @@ function StoreApp({
                             : printer
                               ? "Printer tanlangan"
                               : "Printer tanlanmagan"
-                          : "Android chop etish"}
+                          : ios
+                            ? "AirPrint"
+                            : "Android chop etish"}
                     </Text>
                     <Text style={{ color: "#C9EBDD", fontSize: 13 }}>
                       {directPrinterAvailable
@@ -2241,7 +2503,9 @@ function StoreApp({
                           : printer
                             ? "Sinov chekini chiqarib tekshiring."
                             : "Bluetooth printerni juftlang."
-                        : "Expo Go · Android printer/PDF"}
+                        : ios
+                          ? "iPhone · Wi-Fi / PDF"
+                          : "Expo Go · Android printer/PDF"}
                     </Text>
                   </View>
                 </View>
@@ -2254,12 +2518,16 @@ function StoreApp({
                       <Text style={s.bold}>
                         {directPrinterAvailable
                           ? (printer?.name ?? "Bluetooth printer")
-                          : "Android chop etish xizmati"}
+                          : ios
+                            ? air?.name || "AirPrint printeri"
+                            : "Android chop etish xizmati"}
                       </Text>
                       <Text style={s.caption}>
                         {directPrinterAvailable
                           ? (printer?.address ?? "Qurilma tanlanmagan")
-                          : "Tizimdan printer tanlang yoki PDF saqlang"}
+                          : ios
+                            ? "Telefon va AirPrint printerini bir Wi-Fi tarmog‘iga ulang."
+                            : "Tizimdan printer tanlang yoki PDF saqlang"}
                       </Text>
                       {directPrinterAvailable && printer && (
                         <View style={u.row}>
@@ -2273,6 +2541,32 @@ function StoreApp({
                       )}
                     </View>
                   </View>
+                  {ios && (
+                    <>
+                      <Button
+                        title={
+                          air
+                            ? "AirPrint printerini almashtirish"
+                            : "AirPrint printerini tanlash"
+                        }
+                        disabled={printerBusy || busy}
+                        onPress={() =>
+                          runPrinter(async (signal) => {
+                            const found = await Print.selectPrinterAsync();
+                            ensureJobActive(signal);
+                            if (found?.url) selectAir(found);
+                          })
+                        }
+                      />
+                      {!!air && (
+                        <Button
+                          title="Tanlovni bekor qilish"
+                          tone="neutral"
+                          onPress={() => attempt(() => selectAir())}
+                        />
+                      )}
+                    </>
+                  )}
                   {directPrinterAvailable && (
                     <>
                       <Button
@@ -2384,10 +2678,13 @@ function StoreApp({
                           { ...sampleReceipt, time: Date.now() },
                           printerWidth === 576 ? 80 : 58,
                           signal,
+                          air?.url,
                         );
                         ensureJobActive(signal);
                         setPrinterStatus(
-                          "Android chop etish oynasidan printer yoki PDF ni tanlang.",
+                          ios
+                            ? "AirPrint orqali sinov yuborildi. Qog‘ozni tekshiring."
+                            : "Android chop etish oynasidan printer yoki PDF ni tanlang.",
                         );
                       }
                     })
@@ -2433,7 +2730,14 @@ function StoreApp({
                     </Text>
                   </View>
                 )}
-                {!directPrinterAvailable && (
+                {ios && (
+                  <Text style={s.caption}>
+                    AirPrint mosligi zarur. Faqat Bluetooth bilan ishlaydigan
+                    ESC/POS uchun PDF ulashish yoki ishlab chiqaruvchi
+                    ilovasidan foydalaning.
+                  </Text>
+                )}
+                {!ios && !directPrinterAvailable && (
                   <Text style={s.caption}>
                     Expo Go oddiy Bluetooth ESC/POS printeriga bevosita ulana
                     olmaydi. TEZKASSA APK ni o‘rnating, so‘ng Bluetooth juftlash
@@ -2495,7 +2799,11 @@ function StoreApp({
                   <View style={{ flex: 1 }}>
                     <Text style={s.bold}>Chek printeri</Text>
                     <Text style={s.caption}>
-                      {printer?.name ?? "Printer sozlash va sinov cheki"}
+                      {air?.name ??
+                        printer?.name ??
+                        (ios
+                          ? "AirPrint ulash va sinov cheki"
+                          : "Printer sozlash va sinov cheki")}
                     </Text>
                   </View>
                   <UIIcon name="chevron" />
@@ -2774,9 +3082,20 @@ function StoreApp({
               <CameraView
                 style={StyleSheet.absoluteFill}
                 barcodeScannerSettings={{
-                  barcodeTypes: ["ean13", "ean8", "upc_a", "upc_e", "code128"],
+                  barcodeTypes: [
+                    "ean13",
+                    "ean8",
+                    "upc_a",
+                    "upc_e",
+                    "code128",
+                    "itf14",
+                    "qr",
+                    "datamatrix",
+                  ],
                 }}
-                onBarcodeScanned={({ data }) => scanExpiry(data)}
+                onBarcodeScanned={({ data, type }) =>
+                  scanExpiry(scanCode(data, type))
+                }
               />
               <View pointerEvents="none" style={s.scanFrame} />
             </View>
@@ -2791,7 +3110,7 @@ function StoreApp({
             <>
               <Text style={s.title}>{batchEdit.name}</Text>
               <Text style={s.caption}>
-                Partiya: {batchEdit.quantity} dona ·{" "}
+                Partiya: {quantityText(batchEdit, batchEdit.quantity)} ·{" "}
                 {batchEdit.date || "Sana kiritilmagan"}
               </Text>
               <Text style={s.bold}>Yaroqlilik sanasi</Text>
@@ -2806,7 +3125,7 @@ function StoreApp({
               <Text style={s.bold}>Shu sana tegishli mahsulot soni</Text>
               <TextInput
                 style={s.input}
-                keyboardType="number-pad"
+                keyboardType="decimal-pad"
                 value={batchQty}
                 onChangeText={setBatchQty}
               />
@@ -2823,7 +3142,7 @@ function StoreApp({
                       batchEdit.code,
                       batchEdit.date,
                       batchDate,
-                      parseMoney(batchQty),
+                      parseQty(batchEdit, batchQty),
                     );
                     setBatchEdit(undefined);
                     refresh();
@@ -2849,11 +3168,13 @@ function StoreApp({
             <>
               <Text style={s.title}>Mahsulotni olib tashlash</Text>
               <Text style={s.bold}>{remove.name}</Text>
-              <Text style={s.caption}>Omborda {remove.stock} dona mavjud.</Text>
+              <Text style={s.caption}>
+                Omborda {quantityText(remove, remove.stock)} mavjud.
+              </Text>
               {removeBatch && (
                 <Text style={s.caption}>
                   Tanlangan partiya: {removeBatch.date || "Sanasiz"} ·{" "}
-                  {removeBatch.quantity} dona
+                  {quantityText(removeBatch, removeBatch.quantity)}
                 </Text>
               )}
               {!removeBatch && (
@@ -2865,8 +3186,8 @@ function StoreApp({
               <TextInput
                 style={s.input}
                 value={removeQty}
-                keyboardType="number-pad"
-                placeholder="Hisobdan chiqariladigan dona"
+                keyboardType="decimal-pad"
+                placeholder={"Miqdor · " + (remove.unit || "dona")}
                 onChangeText={(v) => {
                   setRemoveQty(v);
                   setRemoveArchive(false);
@@ -2877,7 +3198,7 @@ function StoreApp({
                   tone="light"
                   title="Barcha qoldiqni hisobdan chiqarish va arxivlash"
                   onPress={() => {
-                    setRemoveQty(String(remove.stock));
+                    setRemoveQty(decimal(remove, remove.stock));
                     setRemoveArchive(true);
                   }}
                 />
@@ -2914,10 +3235,11 @@ function StoreApp({
               <Text style={s.bold}>
                 Hisobdan chiqadigan tannarx:{" "}
                 {money(
-                  Number.isSafeInteger(Number(removeQty)) &&
-                    Number(removeQty) >= 0 &&
-                    Number(removeQty) <= (removeBatch?.quantity ?? remove.stock)
-                    ? Number(removeQty) * remove.cost
+                  Number.isSafeInteger(safeQty(remove, removeQty)) &&
+                    safeQty(remove, removeQty) >= 0 &&
+                    safeQty(remove, removeQty) <=
+                      (removeBatch?.quantity ?? remove.stock)
+                    ? amount(remove, safeQty(remove, removeQty), remove.cost)
                     : 0,
                 )}
               </Text>
@@ -2944,7 +3266,10 @@ function StoreApp({
                 value={editForm.name}
                 onChangeText={(name) => setEditForm((v) => ({ ...v, name }))}
               />
-              <Text style={s.caption}>Sotish narxi</Text>
+              {groupFields()}
+              <Text style={s.caption}>
+                Sotish narxi / {editing.unit || "dona"}
+              </Text>
               <TextInput
                 style={s.input}
                 keyboardType="number-pad"
@@ -2962,6 +3287,15 @@ function StoreApp({
                 value={editForm.cost}
                 onChangeText={(cost) => setEditForm((v) => ({ ...v, cost }))}
               />
+              {scale(editing) === 1 && (
+                <PackFields
+                  editing
+                  opt={editPack}
+                  set={setEditPack}
+                  stock=""
+                  cost=""
+                />
+              )}
               <Text style={s.caption}>
                 Eski savdo cheklaridagi narxlar saqlanadi.
               </Text>
@@ -2977,8 +3311,19 @@ function StoreApp({
                       throw Error("Narxlar kerak");
                     editProduct(db, editing.code, {
                       name: editForm.name,
+                      category,
+                      favorite: favorite ? 1 : 0,
                       price: parseMoney(editForm.price),
                       cost: parseMoney(editForm.cost),
+                      pack:
+                        editPack.kind === "dona"
+                          ? null
+                          : {
+                              packKind: editPack.kind,
+                              packPrice: parseMoney(editPack.price),
+                              packSize: parseMoney(editPack.size),
+                              packCode: editPack.code.trim(),
+                            },
                     });
                     setEditing(undefined);
                     refresh();
@@ -3033,16 +3378,32 @@ function StoreApp({
               <Text style={s.title}>Omborga kirim</Text>
               <Text style={s.bold}>{incoming.name}</Text>
               <Text style={s.caption}>
-                Hozir: {incoming.stock} dona · Kelish narxi:{" "}
+                Hozir: {quantityText(incoming, incoming.stock)} · Kelish narxi:{" "}
                 {money(incoming.cost)}
               </Text>
               <Text style={s.caption}>
-                Mavjud kelish narxi bo‘yicha qo‘shimcha dona kiriting.
+                Mavjud tannarx bo‘yicha kirim ·{" "}
+                {inPack ? incoming.packKind : incoming.unit || "dona"}
               </Text>
+              {!!incoming.packSize && (
+                <Choices
+                  values={["dona", incoming.packKind!]}
+                  active={inPack ? incoming.packKind! : "dona"}
+                  onPick={(v) => {
+                    setInPack(v !== "dona");
+                    setIncomingQty("");
+                  }}
+                />
+              )}
+              {inPack && /^\d+$/.test(incomingQty) && (
+                <Text style={s.bold}>
+                  Kirim · {Number(incomingQty) * incoming.packSize!} dona
+                </Text>
+              )}
               <TextInput
                 style={s.input}
-                placeholder="Kirim soni"
-                keyboardType="number-pad"
+                placeholder="Kirim miqdori"
+                keyboardType="decimal-pad"
                 value={incomingQty}
                 onChangeText={setIncomingQty}
               />
@@ -3063,7 +3424,8 @@ function StoreApp({
                     restock(
                       db,
                       incoming.code,
-                      parseMoney(incomingQty),
+                      parseQty(incoming, incomingQty) *
+                        (inPack ? incoming.packSize! : 1),
                       incomingId.current,
                       incomingDate,
                     );
@@ -3168,8 +3530,84 @@ function StoreApp({
             </>
           )}
         </Sheet>
+        <Sheet visible={!!picking} onClose={() => setPicking(undefined)}>
+          {picking && (
+            <SalePicker
+              key={picking.p.code}
+              p={picking.p}
+              available={
+                picking.subtract
+                  ? state.basket[picking.p.code] || 0
+                  : picking.p.stock - (state.basket[picking.p.code] || 0)
+              }
+              subtract={picking.subtract}
+              onApply={(n, k) => {
+                change(picking.p, picking.subtract ? -n : n, k);
+                setPicking(undefined);
+              }}
+            />
+          )}
+        </Sheet>
         <Sheet visible={adding} onClose={closeProductForm}>
           <Text style={s.title}>Yangi mahsulot</Text>
+          {!formCamera && (
+            <>
+              <Choices
+                values={["Shtrix-kodli", "Kodsiz"]}
+                active={opt.internal ? "Kodsiz" : "Shtrix-kodli"}
+                onPick={(v) => {
+                  const internal = v === "Kodsiz";
+                  if (internal === opt.internal) return;
+                  photoJob.current++;
+                  setFormPhoto(undefined);
+                  setOpt({ ...opt, internal });
+                  setScanAdd(false);
+                  setForm({
+                    ...form,
+                    code: internal
+                      ? "00000" +
+                        Date.now() +
+                        String(Math.floor(Math.random() * 10000)).padStart(
+                          4,
+                          "0",
+                        )
+                      : "",
+                  });
+                }}
+              />
+              <Text style={s.bold}>O‘lchov birligi</Text>
+              <Choices
+                active={opt.unit}
+                values={["dona", "kg", "l", "m"]}
+                onPick={(v) => {
+                  if (v !== opt.unit) {
+                    setOpt({
+                      ...newOptions,
+                      internal: opt.internal,
+                      unit: v as Unit,
+                    });
+                    setForm({ ...form, stock: "", cost: "", price: "" });
+                  }
+                }}
+              />
+              {opt.unit === "dona" && (
+                <PackFields
+                  opt={opt}
+                  set={(o) => {
+                    if (o.kind !== opt.kind)
+                      setForm({ ...form, stock: "", cost: "" });
+                    setOpt(o);
+                  }}
+                  scan={() => {
+                    scanPack.current = true;
+                    void openFormScanner();
+                  }}
+                  stock={form.stock}
+                  cost={form.cost}
+                />
+              )}
+            </>
+          )}
           {formCamera ? (
             <>
               <View style={s.camera}>
@@ -3182,9 +3620,14 @@ function StoreApp({
                       "upc_a",
                       "upc_e",
                       "code128",
+                      "itf14",
+                      "qr",
+                      "datamatrix",
                     ],
                   }}
-                  onBarcodeScanned={({ data }) => scannedFormCode(data)}
+                  onBarcodeScanned={({ data, type }) =>
+                    scannedFormCode(scanCode(data, type))
+                  }
                 />
                 <View pointerEvents="none" style={s.scanFrame} />
               </View>
@@ -3197,7 +3640,7 @@ function StoreApp({
                 onPress={closeFormScanner}
               />
             </>
-          ) : (
+          ) : opt.internal ? null : (
             <Button
               title={
                 form.code
@@ -3205,35 +3648,58 @@ function StoreApp({
                   : "▥ Shtrix-kodni skanerlash"
               }
               tone="light"
-              onPress={openFormScanner}
+              onPress={() => {
+                scanPack.current = false;
+                void openFormScanner();
+              }}
             />
           )}
           <Text style={s.caption}>
-            Kod skanerlanganda avtomatik to‘ladi. Narx va sonni o‘zingiz
-            kiriting.
+            {opt.internal
+              ? "Ichki kod avtomatik beriladi. Nom bilan qidiring."
+              : "Dona shtrix-kodini kiriting yoki skanerlang."}
           </Text>
+          {groupFields()}
           {(Object.keys(form) as (keyof typeof form)[]).map((k) => (
             <View key={k}>
-              <Text style={s.caption}>{labels[k]}</Text>
-              <TextInput
-                style={s.input}
-                keyboardType={
-                  k === "name" || k === "expiry" ? "default" : "number-pad"
-                }
-                placeholder={k === "expiry" ? "YYYY-MM-DD" : undefined}
-                maxLength={k === "expiry" ? 10 : undefined}
-                value={form[k]}
-                onChangeText={(v) => {
-                  if (k === "code" && v !== form.code) {
-                    photoJob.current++;
-                    setFormPhoto(undefined);
-                  }
-                  setForm((prev) => ({ ...prev, [k]: v }));
-                }}
-                onEndEditing={
-                  k === "code" ? () => lookupPhoto(form.code) : undefined
-                }
-              />
+              {!(opt.internal && k === "code") && (
+                <>
+                  <Text style={s.caption}>
+                    {k === "stock"
+                      ? "Miqdor · " +
+                        (opt.kind === "dona" ? opt.unit : opt.kind)
+                      : k === "cost"
+                        ? "Kelish narxi / " +
+                          (opt.kind === "dona" ? opt.unit : opt.kind)
+                        : k === "price"
+                          ? "Sotish narxi / " + opt.unit
+                          : labels[k]}
+                  </Text>
+                  <TextInput
+                    style={s.input}
+                    keyboardType={
+                      k === "name" || k === "expiry"
+                        ? "default"
+                        : k === "stock" && opt.unit !== "dona"
+                          ? "decimal-pad"
+                          : "number-pad"
+                    }
+                    placeholder={k === "expiry" ? "YYYY-MM-DD" : undefined}
+                    maxLength={k === "expiry" ? 10 : undefined}
+                    value={form[k]}
+                    onChangeText={(v) => {
+                      if (k === "code" && v !== form.code) {
+                        photoJob.current++;
+                        setFormPhoto(undefined);
+                      }
+                      setForm((prev) => ({ ...prev, [k]: v }));
+                    }}
+                    onEndEditing={
+                      k === "code" ? () => lookupPhoto(form.code) : undefined
+                    }
+                  />
+                </>
+              )}
               {k === "code" && !formCamera && (
                 <View style={{ gap: 8, marginTop: 10 }}>
                   <PhotoPreview
@@ -3267,12 +3733,14 @@ function StoreApp({
                       />
                     </View>
                   </View>
-                  <Button
-                    tone="light"
-                    title="Internetdan rasm qidirish"
-                    disabled={photoPickBusy || !form.code}
-                    onPress={() => lookupPhoto(form.code, true)}
-                  />
+                  {!opt.internal && (
+                    <Button
+                      tone="light"
+                      title="Internetdan rasm qidirish"
+                      disabled={photoPickBusy || !form.code}
+                      onPress={() => lookupPhoto(form.code, true)}
+                    />
+                  )}
                   {formPhoto && (
                     <Button
                       small
@@ -3282,8 +3750,7 @@ function StoreApp({
                     />
                   )}
                   <Text style={s.caption}>
-                    Avval kodni kiriting. Katalogda bo‘lmasa, haqiqiy surat
-                    qo‘shing. Narx va nomni o‘zingiz belgilang.
+                    Kamera yoki galereyadan mahsulot rasmini qo‘shing.
                   </Text>
                 </View>
               )}
@@ -3291,20 +3758,37 @@ function StoreApp({
           ))}
           <Button
             title="Saqlash"
-            disabled={photoPickBusy}
+            disabled={photoPickBusy || formCamera}
             onPress={() =>
               attempt(() => {
-                if (
-                  ![form.cost, form.price, form.stock].every((v) =>
-                    /^\d+$/.test(v),
-                  )
-                )
-                  throw Error("Narx va sonni to‘liq kiriting");
-                const p = {
-                  ...form,
-                  cost: parseMoney(form.cost),
+                if (!opt.internal && !form.code)
+                  throw Error(
+                    "Shtrix-kodni kiriting yoki Kodsiz tugmasini tanlang",
+                  );
+                if (!form.cost || !form.price || !form.stock)
+                  throw Error("Narx va miqdorni to‘ldiring");
+                const isPack = opt.kind !== "dona";
+                const size = isPack ? parseMoney(opt.size) : 1;
+                if (isPack && size < 2)
+                  throw Error("O‘ramda kamida 2 dona bo‘lishi kerak");
+                const p: Product = {
+                  code: form.code,
+                  name: form.name,
+                  category,
+                  favorite: favorite ? 1 : 0,
+                  unit: opt.unit,
+                  internal: opt.internal ? 1 : 0,
+                  cost: Math.round(parseMoney(form.cost) / size),
                   price: parseMoney(form.price),
-                  stock: parseMoney(form.stock),
+                  stock: parseQty({ unit: opt.unit }, form.stock) * size,
+                  ...(opt.kind !== "dona"
+                    ? {
+                        packKind: opt.kind,
+                        packSize: size,
+                        packPrice: parseMoney(opt.price),
+                        packCode: opt.code.trim(),
+                      }
+                    : {}),
                 };
                 add(
                   db,
@@ -3320,7 +3804,8 @@ function StoreApp({
                   p.stock > 0 &&
                   expiryStatus(expiryDate(form.expiry), today) !== "expired"
                 ) {
-                  change(p, 1);
+                  if (scale(p) > 1) setTimeout(() => chooseSale(p), 400);
+                  else change(p, 1);
                   setLastScanned(p.code);
                   patch({ query: "" });
                 }
@@ -3395,16 +3880,24 @@ function StoreApp({
             <>
               <Text style={s.title}>Mahsulotni qaytarish</Text>
               <Text style={s.bold}>{returnLine.product.name}</Text>
+              {!!returnLine.product.packs && (
+                <Text style={s.caption}>
+                  Donada qaytaring. Avval alohida donalar, keyin o‘ram narxidagi
+                  donalar hisoblanadi.
+                </Text>
+              )}
               <Text style={s.caption}>
                 Qaytarish mumkin:{" "}
-                {returnLine.product.stock -
-                  returned(returnLine.receipt, returnLine.product)}{" "}
-                dona
+                {quantityText(
+                  returnLine.product,
+                  returnLine.product.stock -
+                    returned(returnLine.receipt, returnLine.product),
+                )}
               </Text>
               <TextInput
                 style={s.input}
                 value={returnQty}
-                keyboardType="number-pad"
+                keyboardType="decimal-pad"
                 onChangeText={setReturnQty}
               />
               <Text style={s.bold}>
@@ -3434,7 +3927,7 @@ function StoreApp({
                       newId(),
                       returnLine.receipt.id,
                       returnLine.product.code,
-                      parseMoney(returnQty),
+                      parseQty(returnLine.product, returnQty),
                       refundDate,
                     );
                     refresh();

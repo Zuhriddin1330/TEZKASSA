@@ -1,3 +1,31 @@
+# TEZKASSA 1.0 · Android va iOS
+
+## 0.9 dan yangilash
+
+1. O‘rnatilgan ilovani o‘chirmang. Egasi sifatida Sozlamalar → SQLite zaxira nusxasini saqlash orqali nusxani boshqa joyga saqlang. Imkon bo‘lsa bulutga ham zaxiralang. Hali ishlayotgan eski va yangi ilovalarda bir vaqtda savdo qilmang.
+2. Git nusxasida `git pull --ff-only origin main`. ZIP bilan ishlasangiz yangisini alohida papkaga oching. Eski loyiha papkasidan `.env.local` yoki `.env` faylini yangi `package.json` yoniga ko‘chiring. URL va publishable key saqlanadi. 0.9 dagi hisoblar uchun Supabase SQL ni takrorlash shart emas.
+3. Node 24 bilan `npm ci`, `npm run typecheck`, `npm test`, `npx expo start --go -c`. Expo Go’da loyihani oching. Yangi baza bo‘sh ko‘rinsa savdo boshlashdan oldin to‘g‘ri hisob, loyiha va qurilmani tekshiring. Eski bazaga yozib yubormang. Ilova ochilganda eski mahsulotlarning birligi avtomatik dona sifatida o‘qiladi.
+4. 0.9 va 1.0 bir xil do‘kon bazasidan foydalansa eski dasturda yangi vaznli yozuvlarni ochmang. 1.0 zaxirasini faqat 1.0 yoki mos keyingi versiya bilan tiklang.
+
+## Ombor va kassa
+
+- Egasi → Ombor → Yangi mahsulot → Kodsiz. Masalan, Olma, Mevalar, kg, tannarx 9000, sotish 12000, qoldiq 20. Kamera yoki galereyadan surat va xohlasangiz muddat bering. Nom, kategoriya, shtrix-kod va o‘ram kodidan qidirish mumkin. Tez tanlashda belgilanganlar, so‘ng sotuv miqdori (qaytarish ayrilgan) bo‘yicha 8 tagacha mavjud mahsulot chiqadi.
+- Kg, litr, metr uchta kasr xonasigacha kiritiladi. 500 g uchun 0,5 yozing yoki 500 g tugmasini bosing. Tarozi qo‘lda o‘qiladi. Qoldiqlar gramm, millilitr va millimetrda butun saqlanadi. Qator summasi butun so‘mga yaxlitlanadi.
+- Dona → Blok yoki Quti. Bir o‘ram hajmi 6, butun blok sotilishi 68000, blok tannarxi 54000, donalik sotish 12000, kirim 10 blok. Natija 60 dona, donalik tannarx 9000. Tannarx teng bo‘linmasa eng yaqin butun so‘mga yaxlitlanadi. Bitta mahsulotda bitta turdagi o‘ram va ixtiyoriy alohida kod. Mavjud mahsulotda Tahrirlash orqali o‘ramni biriktiring. + Kirim mavjud donalik tannarxda ishlaydi.
+- Dona kodi 1 dona, o‘ram kodi o‘ram hajmini qo‘shadi. Qo‘lda + Savat orqali turini tanlang. Oltita donani alohida skanerlashda dona narxi saqlanadi. Aralash qaytarishda avval alohida donalar, so‘ng o‘ram narxi mutanosib hisoblanadi. Alohida sotilgan birlik yo‘q bo‘lsa savatdagi minus bir o‘ramni olib tashlaydi.
+- EAN, UPC, raqamli Code 128, ITF-14, qo‘llab-quvvatlangan GS1 (01) GTIN, id.gs1.org/01/ va mahsulot QR kodlari. Tasodifiy URL ochilmaydi. Ombor → QR yorliq ichki mahsulot kodini chiqaradi. Rasmiy markirovka, seriya tekshiruvi va fiskal integratsiya yo‘q.
+
+## Printer va telefon sinovi
+
+Kassa → Printer yoki Sozlamalar → Chek printeri. 58 yoki 80 mm ni tanlab sinov chekini chiqaring. Qog‘ozni tekshiring. Chek chiqmasa savdoni qayta yaratmang, Hisobot → eski chek orqali qayta chop eting.
+
+- Android APK: mos Bluetooth Classic SPP ESC/POS printerni telefon sozlamasida juftlang, ruxsat bering, ro‘yxatdan tanlang, ulaning. Expo Go ichida tizim chop etishi/PDF bor, mahalliy Bluetooth moduli alohida build talab qiladi.
+- iPhone/iPad: AirPrint mos printer va telefon bir Wi-Fi tarmog‘ida bo‘lsin. AirPrint printerini tanlash → Sinov chekini chiqarish. Bluetooth-only SPP printer iOS orqali bevosita qo‘llanmaydi. PDF ulashish muqobil usuli mavjud.
+- Android test APK: `npx eas-cli@latest build --platform android --profile preview`. iOS sinov qurilmasi uchun Apple imzolash ruxsatlari va EAS hisobi bilan `npx eas-cli@latest device:create`, so‘ng `npx eas-cli@latest build --platform ios --profile preview`. EAS muhitida EXPO_PUBLIC_SUPABASE_URL va EXPO_PUBLIC_SUPABASE_PUBLISHABLE_KEY kerak. Apple bundle ID sifatida uz.tezkassa.app tanlangan, mavjudligi va imzolash tekshirilishi kerak.
+- 0.9 qurilma bog‘lash qoidasi saqlangan. Bir do‘kon bir faol telefonga bog‘lanadi. Yangi qurilmaga o‘tishda avval zaxira, keyin admin orqali eski telefonni bo‘shatish, yangi telefonda egasi kirishi va bo‘sh bazaga tiklash kerak. Jonli ko‘p kassa sinxronizatsiyasi mavjud emas.
+
+## Hisoblar va dastlabki server sozlamalari
+
 # TEZKASSA 0.9 — do‘konlar va xavfsiz hisoblar
 
 **Joriy holat:** Android POS kodi, Supabase server sxemasi, admin va xodimlar paneli tayyor. Supabase loyihasiga migratsiya va Edge Function joylashtirilmaguncha login ishlamaydi. 0.9 — bitta do‘konga bitta kassa telefoni; jonli ko‘p qurilmali sinxronizatsiya emas.

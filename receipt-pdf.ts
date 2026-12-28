@@ -1,7 +1,8 @@
+import { gross, detail, labelPayload } from "./units.ts";
 import { PDFDocument, rgb, type PDFFont } from "pdf-lib";
 import fontkit from "@pdf-lib/fontkit";
 import QRCode from "qrcode";
-import type { Receipt } from "./ledger";
+import type { Receipt, Product } from "./ledger";
 import receiptFont from "./assets/receipt-font.ts";
 import { money } from "./receipt-format.ts";
 
@@ -42,8 +43,7 @@ export function receiptRows(r: Receipt): Row[] {
       { kind: "text" as const, text: p.name, size: 11 },
       {
         kind: "text" as const,
-        text:
-          p.stock + " × " + money(p.price) + " = " + money(p.stock * p.price),
+        text: detail(p) + " = " + money(gross(p)),
         size: 9,
         after: 5,
       },
@@ -102,13 +102,34 @@ export async function createReceiptPdf(
   r: Receipt,
   widthMm: 58 | 80 = 58,
 ): Promise<Uint8Array> {
+  return renderPdf(receiptRows(r), "TEZKASSA:" + r.id, widthMm);
+}
+export function createLabelPdf(p: Product, widthMm: 58 | 80) {
+  return renderPdf(
+    [
+      { kind: "text", text: p.name, size: 14, center: true },
+      {
+        kind: "text",
+        text: money(p.price) + " / " + (p.unit || "dona"),
+        size: 12,
+        center: true,
+        after: 4,
+      },
+      { kind: "qr" },
+      { kind: "text", text: "TEZKASSA · Ichki kod", size: 8, center: true },
+    ],
+    labelPayload(p),
+    widthMm,
+  );
+}
+async function renderPdf(rows: Row[], payload: string, widthMm: 58 | 80) {
   const doc = await PDFDocument.create();
   doc.registerFontkit(fontkit);
   const font = await doc.embedFont(receiptFont, { subset: true });
   const width = (widthMm * 72) / 25.4,
     margin = 10,
     contentWidth = width - 2 * margin;
-  const qr = QRCode.create("TEZKASSA:" + r.id, { errorCorrectionLevel: "M" });
+  const qr = QRCode.create(payload, { errorCorrectionLevel: "M" });
   const qrWidth = Math.min(contentWidth - 6, 94);
   // Compose pages in chunks so long receipts remain printable on Android.
   const maxHeight = 720;
@@ -120,7 +141,7 @@ export async function createReceiptPdf(
     rows: [] as { row: Row; lines?: string[]; height: number }[],
     height: 2 * margin,
   };
-  for (const row of receiptRows(r)) {
+  for (const row of rows) {
     if (row.kind === "text") {
       const lines = wrap(font, row.text, row.size, contentWidth);
       for (const [i, line] of lines.entries()) {
@@ -190,6 +211,6 @@ export async function createReceiptPdf(
       y -= height;
     }
   }
-  doc.setTitle("TEZKASSA - " + r.id);
+  doc.setTitle(payload);
   return doc.save();
 }

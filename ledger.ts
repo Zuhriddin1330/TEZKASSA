@@ -1,11 +1,21 @@
 import {
+  amount,
+  gross,
+  findCode,
+  sameCode,
+  qty,
+  type Measure,
+} from "./units.ts";
+import {
   initializePhotos,
   setProductPhoto,
   validatePhoto,
 } from "./photo-store.ts";
 import { expiryDate } from "./expiry.ts";
 import { storeDate } from "./daily-report.ts";
-export type Product = {
+export type Product = Measure & {
+  category?: string;
+  favorite?: number;
   code: string;
   name: string;
   price: number;
@@ -54,14 +64,17 @@ export function initialize(db: DB) {
  INSERT INTO stock_movements(operation_id,code,name,time,kind,quantity,before_stock,after_stock,unit_cost,unit_price,reason)
  SELECT 'opening:'||code,code,name,CAST(strftime('%s','now') AS INTEGER)*1000,'opening',stock,0,stock,cost,price,'Oldingi versiyadan boshlang‘ich qoldiq'
  FROM products p WHERE NOT EXISTS (SELECT 1 FROM stock_movements m WHERE m.code=p.code);`);
+  db.execSync(`CREATE TABLE IF NOT EXISTS product_units(code TEXT PRIMARY KEY REFERENCES products(code),unit TEXT NOT NULL,internal INTEGER NOT NULL,packKind TEXT,packSize INTEGER,packPrice INTEGER,packCode TEXT UNIQUE);
+  CREATE TABLE IF NOT EXISTS product_groups(code TEXT PRIMARY KEY REFERENCES products(code),category TEXT NOT NULL,favorite INTEGER NOT NULL);
+  CREATE VIEW IF NOT EXISTS measured_products AS SELECT p.*,g.category,g.favorite, coalesce(u.unit,'dona') AS unit, u.internal,u.packKind,u.packSize,u.packPrice,u.packCode FROM products p LEFT JOIN product_units u ON u.code=p.code LEFT JOIN product_groups g ON g.code=p.code;`);
   initializePhotos(db);
 }
 export function products(db: DB) {
   return db.getAllSync<Product>(
-    "SELECT * FROM products WHERE code NOT IN (SELECT code FROM archived_products) ORDER BY name",
+    "SELECT * FROM measured_products WHERE code NOT IN (SELECT code FROM archived_products) ORDER BY name",
   );
 }
-export type ExpiryBatch = {
+export type ExpiryBatch = Measure & {
   code: string;
   name: string;
   date: string;
@@ -70,7 +83,7 @@ export type ExpiryBatch = {
 };
 export function expiryBatches(db: DB): ExpiryBatch[] {
   return db.getAllSync<ExpiryBatch>(
-    "SELECT b.code,p.name,b.date,b.quantity,p.stock FROM expiry_batches b JOIN products p ON p.code=b.code WHERE b.quantity>0 AND p.code NOT IN (SELECT code FROM archived_products) ORDER BY CASE WHEN b.date='' THEN 1 ELSE 0 END,b.date,p.name",
+    "SELECT b.code,p.name,b.date,b.quantity,p.stock,p.unit FROM expiry_batches b JOIN measured_products p ON p.code=b.code WHERE b.quantity>0 AND p.code NOT IN (SELECT code FROM archived_products) ORDER BY CASE WHEN b.date='' THEN 1 ELSE 0 END,b.date,p.name",
   );
 }
 function addBatch(db: DB, code: string, date: string, quantity: number) {
@@ -174,8 +187,7 @@ export function assignExpiry(
           " → " +
           (to || "Kiritilmagan") +
           " · " +
-          quantity +
-          " dona",
+          qty(p, quantity),
       );
     }
     db.execSync("COMMIT");
@@ -196,6 +208,30 @@ export function add(db: DB, p: Product, date = "", photo?: string) {
     throw Error("Nom, raqamli kod, narx va sonni tekshiring");
   db.execSync("BEGIN IMMEDIATE");
   try {
+    const list = db.getAllSync<Product>("SELECT * FROM measured_products");
+    if (findCode(list, p.code)) throw Error("Kod allaqachon ishlatilgan");
+    if (!["dona", "kg", "l", "m"].includes(p.unit ?? "dona"))
+      throw Error("Birlik noto‘g‘ri");
+    amount(p, p.stock, p.cost);
+    amount(p, p.stock, p.price);
+    if (p.packSize != null || p.packPrice != null || p.packCode || p.packKind) {
+      if (
+        (p.unit ?? "dona") !== "dona" ||
+        !["blok", "quti"].includes(p.packKind || "") ||
+        !Number.isSafeInteger(p.packSize) ||
+        !(p.packSize! >= 2) ||
+        !Number.isSafeInteger(p.packPrice) ||
+        !(p.packPrice! > 0)
+      )
+        throw Error("O‘ram hajmi va narxini tekshiring");
+      if (
+        p.packCode &&
+        (!/^\d{1,32}$/.test(p.packCode) ||
+          sameCode(p.code, p.packCode) ||
+          findCode(list, p.packCode))
+      )
+        throw Error("O‘ram kodi band yoki noto‘g‘ri");
+    }
     if (
       !db.runSync(
         "INSERT INTO products VALUES(?,?,?,?,?) ON CONFLICT(code) DO NOTHING",
@@ -207,6 +243,22 @@ export function add(db: DB, p: Product, date = "", photo?: string) {
       ).changes
     )
       throw Error("Bu kod avval kiritilgan");
+    db.runSync(
+      "INSERT INTO product_units VALUES(?,?,?,?,?,?,?)",
+      p.code,
+      p.unit ?? "dona",
+      p.internal ? 1 : 0,
+      p.packKind ?? null,
+      p.packSize ?? null,
+      p.packPrice ?? null,
+      p.packCode || null,
+    );
+    db.runSync(
+      "INSERT INTO product_groups VALUES(?,?,?)",
+      p.code,
+      p.category?.trim() || "",
+      p.favorite ? 1 : 0,
+    );
     addBatch(db, p.code, expiry, p.stock);
     if (photo !== undefined) setProductPhoto(db, p.code, photo);
     recordMovement(
@@ -229,6 +281,7 @@ export function sell(
   basket: Basket,
   cash: number,
   discount = 0,
+  packs: Basket = {},
 ): Receipt {
   db.execSync("BEGIN IMMEDIATE");
   try {
@@ -237,19 +290,18 @@ export function sell(
       profit = 0;
     for (const [code, q] of Object.entries(basket)) {
       const [p] = db.getAllSync<Product>(
-        "SELECT * FROM products WHERE code=? AND code NOT IN (SELECT code FROM archived_products)",
+        "SELECT * FROM measured_products WHERE code=? AND code NOT IN (SELECT code FROM archived_products)",
         code,
       );
       if (!p || !Number.isSafeInteger(q) || q < 1 || q > p.stock)
         throw Error("Omborda yetarli mahsulot yo‘q");
-      lines.push({ ...p, stock: q });
-      total += p.price * q;
-      profit += (p.price - p.cost) * q;
-      if (
-        !Number.isSafeInteger(total) ||
-        !Number.isSafeInteger(profit) ||
-        !Number.isSafeInteger(p.cost * q)
-      )
+      const k = packs[code] ?? 0;
+      const revenue = gross(p, q, k);
+      if (!revenue) throw Error("Miqdor juda kichik");
+      lines.push({ ...p, stock: q, packs: k });
+      total += revenue;
+      profit += revenue - amount(p, q, p.cost);
+      if (!Number.isSafeInteger(total) || !Number.isSafeInteger(profit))
         throw Error("Summa juda katta");
       takeStock(db, code, q, undefined, true);
       db.runSync("UPDATE products SET stock=stock-? WHERE code=?", q, code);
@@ -328,15 +380,33 @@ export function returnQuote(
   // Allocate discount by cumulative gross amount, so every partial return sums exactly.
   const offset = receipt.lines
     .slice(0, index)
-    .reduce((sum, p) => sum + p.price * p.stock, 0);
-  const before = offset + already * line.price;
-  const after = before + quantity * line.price;
+    .reduce((sum, p) => sum + gross(p), 0);
+  // Return loose pieces first. Allocate each remaining pack proportionally.
+  const cumulative = (n: number) => {
+    if (!line.packs) return amount(line, n, line.price);
+    const loose = line.stock - line.packs * line.packSize!;
+    return (
+      Math.min(n, loose) * line.price +
+      Number(
+        (BigInt(Math.max(0, n - loose)) * BigInt(line.packPrice!)) /
+          BigInt(line.packSize!),
+      )
+    );
+  };
+  const before = offset + cumulative(already);
+  const after = offset + cumulative(already + quantity);
   const allocated = (n: number) =>
     subtotal === 0
       ? 0
       : Number((BigInt(n) * BigInt(discount)) / BigInt(subtotal));
-  const amount = quantity * line.price - (allocated(after) - allocated(before));
-  return { amount, profit: amount - line.cost * quantity };
+  const paid = after - before - (allocated(after) - allocated(before));
+  return {
+    amount: paid,
+    profit:
+      paid -
+      (amount(line, already + quantity, line.cost) -
+        amount(line, already, line.cost)),
+  };
 }
 export function refund(
   db: DB,
@@ -366,7 +436,7 @@ export function refund(
       quantity,
     );
     const [product] = db.getAllSync<Product>(
-      "SELECT * FROM products WHERE code=?",
+      "SELECT * FROM measured_products WHERE code=?",
       code,
     );
     if (!product || !Number.isSafeInteger(product.stock + quantity))
@@ -415,7 +485,7 @@ export function refund(
 
 export function archivedProducts(db: DB) {
   return db.getAllSync<Product>(
-    "SELECT p.* FROM products p JOIN archived_products a ON a.code=p.code ORDER BY p.name",
+    "SELECT p.* FROM measured_products p JOIN archived_products a ON a.code=p.code ORDER BY p.name",
   );
 }
 export function archiveProduct(db: DB, code: string) {
@@ -463,11 +533,13 @@ export function restock(
   db.execSync("BEGIN IMMEDIATE");
   try {
     const [p] = db.getAllSync<Product>(
-      "SELECT * FROM products WHERE code=?",
+      "SELECT * FROM measured_products WHERE code=?",
       code,
     );
     if (!p || !Number.isSafeInteger(p.stock + quantity))
       throw Error("Qoldiq noto‘g‘ri");
+    amount(p, p.stock + quantity, p.price);
+    amount(p, p.stock + quantity, p.cost);
     db.runSync(
       "UPDATE products SET stock=stock+? WHERE code=?",
       quantity,
@@ -544,7 +616,7 @@ export type MovementKind =
   | "edit"
   | "archive"
   | "restore";
-export type StockMovement = {
+export type StockMovement = Measure & {
   id: number;
   operation_id: string | null;
   code: string;
@@ -560,7 +632,7 @@ export type StockMovement = {
 };
 function getProduct(db: DB, code: string) {
   const [p] = db.getAllSync<Product>(
-    "SELECT * FROM products WHERE code=?",
+    "SELECT * FROM measured_products WHERE code=?",
     code,
   );
   if (!p) throw Error("Mahsulot topilmadi");
@@ -594,7 +666,7 @@ function recordMovement(
 }
 export function movements(db: DB) {
   return db.getAllSync<StockMovement>(
-    "SELECT * FROM stock_movements ORDER BY time DESC,id DESC",
+    "SELECT m.*,u.unit FROM stock_movements m LEFT JOIN product_units u ON m.code=u.code ORDER BY time DESC,id DESC",
   );
 }
 export function writeOff(
@@ -662,7 +734,14 @@ export function writeOff(
 export function editProduct(
   db: DB,
   code: string,
-  changes: { name: string; price: number; cost: number },
+  changes: {
+    name: string;
+    price: number;
+    cost: number;
+    category?: string;
+    favorite?: number;
+    pack?: Measure | null;
+  },
 ) {
   if (
     !changes.name.trim() ||
@@ -679,6 +758,71 @@ export function editProduct(
       throw Error(
         "Mavjud qoldiq tannarxini o‘zgartirib bo‘lmaydi. Qoldiq 0 bo‘lganda yangi tannarx kiriting.",
       );
+    amount(p, p.stock, changes.price);
+    if (changes.category !== undefined || changes.favorite !== undefined)
+      db.runSync(
+        "INSERT OR REPLACE INTO product_groups VALUES(?,?,?)",
+        code,
+        (changes.category ?? p.category ?? "").trim(),
+        (changes.favorite ?? p.favorite) ? 1 : 0,
+      );
+    if (changes.pack !== undefined && p.unit === "dona") {
+      const next = changes.pack;
+      if (next) {
+        if (
+          !["blok", "quti"].includes(next.packKind || "") ||
+          !Number.isSafeInteger(next.packSize) ||
+          !(next.packSize! >= 2) ||
+          !Number.isSafeInteger(next.packPrice) ||
+          !(next.packPrice! > 0)
+        )
+          throw Error("O‘ram hajmi va narxini tekshiring");
+        if (
+          next.packCode &&
+          (!/^\d{1,32}$/.test(next.packCode) ||
+            sameCode(code, next.packCode) ||
+            findCode(
+              db.getAllSync<Product>(
+                "SELECT * FROM measured_products WHERE code<>?",
+                code,
+              ),
+              next.packCode,
+            ))
+        )
+          throw Error("O‘ram kodi band yoki noto‘g‘ri");
+      }
+      db.runSync(
+        "INSERT INTO product_units VALUES(?,?,?,?,?,?,?) ON CONFLICT(code) DO UPDATE SET packKind=excluded.packKind,packSize=excluded.packSize,packPrice=excluded.packPrice,packCode=excluded.packCode",
+        code,
+        "dona",
+        p.internal || 0,
+        next?.packKind ?? null,
+        next?.packSize ?? null,
+        next?.packPrice ?? null,
+        next?.packCode || null,
+      );
+      if (
+        (p.packSize || 0) !== (next?.packSize || 0) ||
+        (p.packPrice || 0) !== (next?.packPrice || 0) ||
+        (p.packCode || "") !== (next?.packCode || "") ||
+        p.packKind !== (next?.packKind ?? null)
+      )
+        recordMovement(
+          db,
+          p,
+          "edit",
+          0,
+          "O‘ram: " +
+            (next
+              ? next.packKind +
+                " × " +
+                next.packSize +
+                " · " +
+                next.packPrice +
+                " so‘m"
+              : "bekor qilindi"),
+        );
+    }
     if (
       p.name !== changes.name.trim() ||
       p.cost !== changes.cost ||

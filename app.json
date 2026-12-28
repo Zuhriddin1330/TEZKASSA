@@ -2,7 +2,7 @@
   "expo": {
     "name": "TEZKASSA",
     "slug": "tezkassa",
-    "version": "0.9.0",
+    "version": "1.0.0",
     "orientation": "portrait",
     "android": {
       "package": "uz.tezkassa.app"
@@ -24,6 +24,18 @@
         }
       ],
       "expo-secure-store"
-    ]
+    ],
+    "ios": {
+      "bundleIdentifier": "uz.tezkassa.app",
+      "supportsTablet": true,
+      "infoPlist": {
+        "NSCameraUsageDescription": "Mahsulot kodi va rasmini olish uchun kamera kerak.",
+        "NSLocalNetworkUsageDescription": "Chek printerini topish va AirPrint orqali chop etish uchun.",
+        "NSBonjourServices": [
+          "_ipp._tcp",
+          "_ipps._tcp"
+        ]
+      }
+    }
   }
 }

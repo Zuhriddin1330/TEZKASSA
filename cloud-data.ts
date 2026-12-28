@@ -100,6 +100,7 @@ async function copyIntoEmpty(
   initialize(db);
   setSetting(db, "store_id", id);
   setSetting(db, "printer", "null");
+  setSetting(db, "airPrint", "null");
   setSetting(db, "printerWidth", "384");
 }
 export async function restoreCloudBackup(db: SQLiteDatabase, id: string) {

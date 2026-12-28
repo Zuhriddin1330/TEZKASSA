@@ -1,3 +1,4 @@
+import { qty } from "./units.ts";
 import type { Product, StockMovement } from "./ledger";
 import type { dailyReports } from "./daily-report";
 export function csv(rows: (string | number)[][]) {
@@ -51,7 +52,7 @@ export function stockCsv(items: Product[], archived: Product[]) {
     ].map(([p, status]) => [
       "'" + p.code,
       p.name,
-      p.stock,
+      qty(p, p.stock),
       p.cost,
       p.price,
       status,
@@ -76,9 +77,9 @@ export function movementsCsv(items: StockMovement[]) {
       "'" + m.code,
       m.name,
       m.kind,
-      m.quantity,
-      m.before_stock,
-      m.after_stock,
+      qty(m, m.quantity),
+      qty(m, m.before_stock),
+      qty(m, m.after_stock),
       m.unit_cost,
       m.reason,
     ]),

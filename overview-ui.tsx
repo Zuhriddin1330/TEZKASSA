@@ -1,3 +1,4 @@
+import { qty } from "./units";
 import React from "react";
 import { View, Text, Pressable, StyleSheet } from "react-native";
 import Svg, { Path, Rect, Circle } from "react-native-svg";
@@ -352,7 +353,7 @@ export function Overview({
           <UIIcon name="alert" color="#B57516" />
           <View style={{ flex: 1 }}>
             <Text style={u.bold}>Tugayotgan</Text>
-            <Text style={u.small}>1–5 dona qolgan</Text>
+            <Text style={u.small}>5 birlik yoki kam</Text>
           </View>
           <Text style={[u.count, { color: "#B57516" }]}>{inv.low.length}</Text>
           <UIIcon name="chevron" size={18} />
@@ -439,7 +440,7 @@ export function BatchRow({
       <View style={{ flex: 1, minWidth: 0, gap: 5 }}>
         <Text style={u.bold}>{batch.name}</Text>
         <Text style={u.small}>
-          {batch.code} · Partiya: {batch.quantity} dona
+          {batch.code} · Partiya: {qty(batch, batch.quantity)}
         </Text>
         <Text style={u.small}>Yaroqlilik: {batch.date || "Kiritilmagan"}</Text>
         <View

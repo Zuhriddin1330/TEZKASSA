@@ -1,3 +1,4 @@
+import { amount, low, scale } from "./units.ts";
 import type {
   Receipt,
   Refund,
@@ -73,7 +74,7 @@ export function dailyReports(
   }
   for (const m of movements) {
     if (m.kind === "writeoff")
-      get(storeDate(m.time)).loss += -m.quantity * m.unit_cost;
+      get(storeDate(m.time)).loss += amount(m, -m.quantity, m.unit_cost);
   }
   for (const d of records.values()) {
     d.gross = d.revenue - d.cost;
@@ -84,10 +85,10 @@ export function dailyReports(
 export function inventorySummary(items: Product[]) {
   return {
     count: items.length,
-    units: items.reduce((a, p) => a + p.stock, 0),
-    cost: items.reduce((a, p) => a + p.cost * p.stock, 0),
-    retail: items.reduce((a, p) => a + p.price * p.stock, 0),
+    units: items.reduce((a, p) => a + p.stock / scale(p), 0),
+    cost: items.reduce((a, p) => a + amount(p, p.stock, p.cost), 0),
+    retail: items.reduce((a, p) => a + amount(p, p.stock, p.price), 0),
     empty: items.filter((p) => p.stock === 0),
-    low: items.filter((p) => p.stock > 0 && p.stock <= 5),
+    low: items.filter(low),
   };
 }
