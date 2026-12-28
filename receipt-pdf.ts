@@ -17,6 +17,16 @@ export function receiptRows(r: Receipt): Row[] {
   return [
     { kind: "text", text: "TEZKASSA", size: 17, center: true, after: 3 },
     { kind: "text", text: "FISKAL CHEK EMAS", size: 9, center: true },
+    ...(r.test
+      ? [
+          {
+            kind: "text" as const,
+            text: "SINOV CHEKI · SAVDO EMAS",
+            size: 10,
+            center: true,
+          },
+        ]
+      : []),
     { kind: "text", text: "Chek № " + r.id, size: 9, center: true },
     {
       kind: "text",

@@ -1,3 +1,5 @@
+import { expiryDate } from "./expiry.ts";
+import { storeDate } from "./daily-report.ts";
 export type Product = {
   code: string;
   name: string;
@@ -15,6 +17,7 @@ export type Receipt = {
   cash: number;
   subtotal?: number;
   discount?: number;
+  test?: boolean;
 };
 type DB = Pick<
   import("expo-sqlite").SQLiteDatabase,
@@ -29,6 +32,10 @@ export function initialize(db: DB) {
  CREATE TABLE IF NOT EXISTS archived_products(code TEXT PRIMARY KEY REFERENCES products(code), time INTEGER NOT NULL);
  CREATE TABLE IF NOT EXISTS expenses(id TEXT PRIMARY KEY, time INTEGER NOT NULL, name TEXT NOT NULL, amount INTEGER NOT NULL CHECK(amount>0));
  CREATE TABLE IF NOT EXISTS settings(key TEXT PRIMARY KEY,value TEXT NOT NULL);
+ CREATE TABLE IF NOT EXISTS expiry_batches(code TEXT NOT NULL REFERENCES products(code),date TEXT NOT NULL DEFAULT '',quantity INTEGER NOT NULL CHECK(quantity>0),PRIMARY KEY(code,date));
+ -- Migrate existing stock once, without inventing expiry dates.
+ INSERT INTO expiry_batches(code,date,quantity)
+ SELECT code,'',stock FROM products p WHERE stock>0 AND NOT EXISTS(SELECT 1 FROM expiry_batches b WHERE b.code=p.code);
  CREATE INDEX IF NOT EXISTS sales_time ON sales(time);
  CREATE INDEX IF NOT EXISTS expenses_time ON expenses(time);
  CREATE TABLE IF NOT EXISTS stock_movements(
@@ -48,7 +55,131 @@ export function products(db: DB) {
     "SELECT * FROM products WHERE code NOT IN (SELECT code FROM archived_products) ORDER BY name",
   );
 }
-export function add(db: DB, p: Product) {
+export type ExpiryBatch = {
+  code: string;
+  name: string;
+  date: string;
+  quantity: number;
+  stock: number;
+};
+export function expiryBatches(db: DB): ExpiryBatch[] {
+  return db.getAllSync<ExpiryBatch>(
+    "SELECT b.code,p.name,b.date,b.quantity,p.stock FROM expiry_batches b JOIN products p ON p.code=b.code WHERE b.quantity>0 AND p.code NOT IN (SELECT code FROM archived_products) ORDER BY CASE WHEN b.date='' THEN 1 ELSE 0 END,b.date,p.name",
+  );
+}
+function addBatch(db: DB, code: string, date: string, quantity: number) {
+  if (quantity === 0) return;
+  db.runSync(
+    "INSERT INTO expiry_batches(code,date,quantity) VALUES(?,?,?) ON CONFLICT(code,date) DO UPDATE SET quantity=quantity+excluded.quantity",
+    code,
+    expiryDate(date),
+    quantity,
+  );
+}
+function takeBatch(db: DB, code: string, date: string, quantity: number) {
+  const [b] = db.getAllSync<{ quantity: number }>(
+    "SELECT quantity FROM expiry_batches WHERE code=? AND date=?",
+    code,
+    date,
+  );
+  if (
+    !b ||
+    !Number.isSafeInteger(quantity) ||
+    quantity < 1 ||
+    quantity > b.quantity
+  )
+    throw Error("Partiyada yetarli qoldiq yo‘q");
+  if (quantity === b.quantity)
+    db.runSync(
+      "DELETE FROM expiry_batches WHERE code=? AND date=?",
+      code,
+      date,
+    );
+  else
+    db.runSync(
+      "UPDATE expiry_batches SET quantity=quantity-? WHERE code=? AND date=?",
+      quantity,
+      code,
+      date,
+    );
+}
+// FEFO: dated stock is taken first. A shopkeeper must physically select the earliest batch.
+function takeStock(
+  db: DB,
+  code: string,
+  quantity: number,
+  specificDate?: string,
+  sale = false,
+) {
+  const batches = db.getAllSync<{ date: string; quantity: number }>(
+    "SELECT date,quantity FROM expiry_batches WHERE code=? ORDER BY CASE WHEN date='' THEN 1 ELSE 0 END,date",
+    code,
+  );
+  if (sale && batches.some((b) => b.date && b.date < storeDate(Date.now())))
+    throw Error(
+      "Muddati o‘tgan mahsulot bor. Avval Ombor → Yaroqlilik muddati bo‘limida tekshiring.",
+    );
+  if (specificDate !== undefined) {
+    takeBatch(db, code, expiryDate(specificDate), quantity);
+    return;
+  }
+  let remaining = quantity;
+  for (const b of batches) {
+    const q = Math.min(remaining, b.quantity);
+    if (q > 0) takeBatch(db, code, b.date, q);
+    remaining -= q;
+    if (!remaining) break;
+  }
+  if (remaining) throw Error("Partiya va ombor qoldig‘i mos emas");
+}
+export function assignExpiry(
+  db: DB,
+  code: string,
+  fromDate: string,
+  toDate: string,
+  quantity: number,
+) {
+  const from = expiryDate(fromDate),
+    to = expiryDate(toDate);
+  if (!Number.isSafeInteger(quantity) || quantity < 1)
+    throw Error("Miqdorni tekshiring");
+  db.execSync("BEGIN IMMEDIATE");
+  try {
+    const p = getProduct(db, code);
+    if (quantity > p.stock) throw Error("Omborda yetarli qoldiq yo‘q");
+    if (from === to) {
+      const [b] = db.getAllSync<{ quantity: number }>(
+        "SELECT quantity FROM expiry_batches WHERE code=? AND date=?",
+        code,
+        from,
+      );
+      if (!b || quantity > b.quantity)
+        throw Error("Partiyada yetarli qoldiq yo‘q");
+    } else {
+      takeBatch(db, code, from, quantity);
+      addBatch(db, code, to, quantity);
+      recordMovement(
+        db,
+        p,
+        "edit",
+        0,
+        "Yaroqlilik: " +
+          (from || "Kiritilmagan") +
+          " → " +
+          (to || "Kiritilmagan") +
+          " · " +
+          quantity +
+          " dona",
+      );
+    }
+    db.execSync("COMMIT");
+  } catch (e) {
+    db.execSync("ROLLBACK");
+    throw e;
+  }
+}
+export function add(db: DB, p: Product, date = "") {
+  const expiry = expiryDate(date);
   if (
     !/^[0-9]{1,32}$/.test(p.code) ||
     !p.name.trim() ||
@@ -69,12 +200,13 @@ export function add(db: DB, p: Product) {
       ).changes
     )
       throw Error("Bu kod avval kiritilgan");
+    addBatch(db, p.code, expiry, p.stock);
     recordMovement(
       db,
       { ...p, name: p.name.trim(), stock: 0 },
       "add",
       p.stock,
-      "Yangi mahsulot",
+      "Yangi mahsulot · muddat: " + (expiry || "kiritilmagan"),
       "add:" + p.code,
     );
     db.execSync("COMMIT");
@@ -111,6 +243,7 @@ export function sell(
         !Number.isSafeInteger(p.cost * q)
       )
         throw Error("Summa juda katta");
+      takeStock(db, code, q, undefined, true);
       db.runSync("UPDATE products SET stock=stock-? WHERE code=?", q, code);
       recordMovement(
         db,
@@ -203,7 +336,9 @@ export function refund(
   saleId: string,
   code: string,
   quantity: number,
+  date = "",
 ): Refund {
+  const expiry = expiryDate(date);
   db.execSync("BEGIN IMMEDIATE");
   try {
     const [row] = db.getAllSync<{ receipt: string }>(
@@ -252,13 +387,14 @@ export function refund(
       quantity,
       code,
     );
+    addBatch(db, code, expiry, quantity);
     db.runSync("DELETE FROM archived_products WHERE code=?", code);
     recordMovement(
       db,
       product,
       "return",
       quantity,
-      "Chek " + saleId,
+      "Chek " + saleId + " · muddat: " + (expiry || "kiritilmagan"),
       "refund:" + id,
     );
     db.execSync("COMMIT");
@@ -311,7 +447,9 @@ export function restock(
   code: string,
   quantity: number,
   operationId?: string,
+  date = "",
 ) {
+  const expiry = expiryDate(date);
   if (!Number.isSafeInteger(quantity) || quantity <= 0)
     throw Error("Kirim soni musbat butun son bo‘lishi kerak");
   db.execSync("BEGIN IMMEDIATE");
@@ -327,13 +465,14 @@ export function restock(
       quantity,
       code,
     );
+    addBatch(db, code, expiry, quantity);
     db.runSync("DELETE FROM archived_products WHERE code=?", code);
     recordMovement(
       db,
       p,
       "receive",
       quantity,
-      "Omborga kirim",
+      "Omborga kirim · muddat: " + (expiry || "kiritilmagan"),
       operationId ? "receive:" + operationId : undefined,
     );
     db.execSync("COMMIT");
@@ -457,6 +596,7 @@ export function writeOff(
   quantity: number,
   reason: string,
   archive = false,
+  batchDate?: string,
 ) {
   if (
     !operationId ||
@@ -473,6 +613,7 @@ export function writeOff(
       throw Error("Omborda yetarli qoldiq yo‘q");
     if (archive && quantity !== p.stock)
       throw Error("Arxivlash uchun barcha qoldiqni hisobdan chiqaring");
+    takeStock(db, code, quantity, batchDate);
     db.runSync(
       "UPDATE products SET stock=stock-? WHERE code=?",
       quantity,
@@ -483,7 +624,10 @@ export function writeOff(
       p,
       "writeoff",
       -quantity,
-      reason,
+      reason +
+        (batchDate === undefined
+          ? ""
+          : " · partiya: " + (batchDate || "sanasiz")),
       "writeoff:" + operationId,
     );
     if (archive) {

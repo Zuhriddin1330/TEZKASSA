@@ -68,6 +68,7 @@ export async function printBluetooth(
   const text = [
     "TEZKASSA",
     "FISKAL CHEK EMAS",
+    ...(r.test ? ["SINOV CHEKI · SAVDO EMAS"] : []),
     "Chek № " + r.id,
     new Date(r.time).toLocaleString("uz-UZ", { timeZone: "Asia/Tashkent" }),
     "----------------------------",

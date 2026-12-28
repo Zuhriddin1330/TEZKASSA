@@ -311,3 +311,122 @@ assert.equal(await boundedJob(async () => "next sale", 100), "next sale");
 console.log(
   "OK: 58/80mm PDF, Unicode, multi-page receipt, print timeout and cancellation",
 );
+
+// 0.7: stock expiry is a separate date-group ledger, including legacy unknown stock.
+const { expiryBatches, assignExpiry } = await import("./ledger.ts");
+const { expiryDate, expiryStatus, expiryDays, offsetDate } =
+  await import("./expiry.ts");
+const { dashboardData } = await import("./dashboard.ts");
+const { receiptRows } = await import("./receipt-pdf.ts");
+assert.throws(() => expiryDate("2026-02-29"));
+assert.throws(() => expiryDate("2026-04-31"));
+assert.equal(expiryDate(" 2028-02-29 "), "2028-02-29");
+assert.equal(expiryDays("2026-12-31", "2026-12-31"), 0);
+assert.equal(expiryStatus("2027-01-07", "2026-12-31"), "soon");
+assert.equal(expiryStatus("2027-01-08", "2026-12-31"), "ok");
+assert.equal(expiryStatus("2026-12-30", "2026-12-31"), "expired");
+assert.equal(expiryStatus("", "2026-12-31"), "unknown");
+const today07 = storeDate(Date.now());
+const soon07 = offsetDate(today07, 3),
+  later07 = offsetDate(today07, 30),
+  past07 = offsetDate(today07, -1);
+const db07 = adapt(new DatabaseSync(":memory:"));
+db07.exec(
+  "CREATE TABLE products(code TEXT PRIMARY KEY,name TEXT NOT NULL,price INTEGER,cost INTEGER,stock INTEGER CHECK(stock>=0)); INSERT INTO products VALUES('1','Sut',10000,5000,12);",
+);
+initialize(db07);
+initialize(db07);
+const batches07 = () =>
+  expiryBatches(db07).map((b) => [b.code, b.date, b.quantity]);
+assert.deepEqual(batches07(), [["1", "", 12]]);
+assignExpiry(db07, "1", "", soon07, 4);
+assignExpiry(db07, "1", "", later07, 5);
+assert.deepEqual(batches07(), [
+  ["1", soon07, 4],
+  ["1", later07, 5],
+  ["1", "", 3],
+]);
+assert.throws(() => assignExpiry(db07, "1", "", past07, 4));
+assert.throws(() => assignExpiry(db07, "1", "", "", 4));
+restock(db07, "1", 2, "restock-1", past07);
+assert.throws(() => sell(db07, "expired-sale", { 1: 1 }, 10000));
+assert.equal(products(db07)[0].stock, 14);
+assert.throws(() =>
+  writeOff(db07, "remove-invalid", "1", 3, "Expiry", false, past07),
+);
+writeOff(db07, "remove-expired", "1", 2, "Muddati o‘tgan", false, past07);
+assert.equal(products(db07)[0].stock, 12);
+const paid07 = sell(db07, "fefo-sale", { 1: 6 }, 60000);
+assert.equal(paid07.total, 60000);
+assert.deepEqual(batches07(), [
+  ["1", later07, 3],
+  ["1", "", 3],
+]);
+assert.throws(() => sell(db07, "fefo-sale", { 1: 1 }, 10000));
+assert.deepEqual(batches07(), [
+  ["1", later07, 3],
+  ["1", "", 3],
+]);
+refund(db07, "return-1", "fefo-sale", "1", 2, soon07);
+assert.deepEqual(batches07(), [
+  ["1", soon07, 2],
+  ["1", later07, 3],
+  ["1", "", 3],
+]);
+restock(db07, "1", 1, "restock-new", later07);
+assert.throws(() => restock(db07, "1", 1, "restock-new", later07));
+assert.equal(products(db07)[0].stock, 9);
+assert.equal(
+  batches07().reduce((n, b) => n + b[2], 0),
+  9,
+);
+writeOff(db07, "clear-all", "1", 9, "Ombor tozalandi", true);
+assert.deepEqual(batches07(), []);
+assert.equal(products(db07).length, 0);
+assert.throws(() =>
+  add(
+    db07,
+    { code: "2", name: "Yogurt", stock: 5, cost: 2000, price: 3000 },
+    "2026-02-31",
+  ),
+);
+add(
+  db07,
+  { code: "2", name: "Yogurt", stock: 5, cost: 2000, price: 3000 },
+  soon07,
+);
+assert.deepEqual(batches07(), [["2", soon07, 5]]);
+initialize(db07);
+assert.deepEqual(batches07(), [["2", soon07, 5]]);
+db07.close();
+const d07 = dailyReports(
+  [
+    { ...r, time: dayOne },
+    { ...r, time: dayTwo },
+  ],
+  [{ ...nonRefund, time: dayTwo }],
+  [{ id: "x", name: "Elektr", amount: 1000, time: dayTwo }],
+  "2026-12-28",
+);
+const dash07 = dashboardData(d07, "2026-12-28", 1);
+assert.deepEqual(
+  [
+    dash07.revenue,
+    dash07.profit,
+    dash07.count,
+    dash07.difference,
+    dash07.weekTotal,
+  ],
+  [31000, 7000, 1, -5000, 67000],
+);
+assert.equal(dash07.week.length, 7);
+assert.equal(dashboardData(d07, "2026-12-28", 7).revenue, 67000);
+assert.equal(dashboardData([], "2026-12-28", 30).changePercent, null);
+assert.ok(
+  receiptRows({ ...r, test: true }).some(
+    (row) => row.kind === "text" && row.text.includes("SINOV CHEKI"),
+  ),
+);
+console.log(
+  "OK: expiry migration, separated batches, date validation, expired-sale guard, FEFO, refund, write-off, dashboard and test receipt",
+);
