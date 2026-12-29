@@ -11,7 +11,8 @@
       "distribution": "internal",
       "android": {
         "buildType": "apk"
-      }
+      },
+      "environment": "preview"
     },
     "ios-simulator": {
       "ios": {
@@ -22,5 +23,8 @@
     "production": {
       "autoIncrement": true
     }
+  },
+  "cli": {
+    "appVersionSource": "local"
   }
 }

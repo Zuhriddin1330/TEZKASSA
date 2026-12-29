@@ -15,6 +15,7 @@ import { UIIcon } from "./overview-ui";
 
 export async function chooseProductPhoto(
   mode: "camera" | "gallery",
+  maxEdge = 480,
 ): Promise<string | undefined> {
   if (mode === "camera") {
     const perm = await ImagePicker.requestCameraPermissionsAsync();
@@ -38,8 +39,8 @@ export async function chooseProductPhoto(
     height = a.height || 480;
   const action =
     width >= height
-      ? { resize: { width: Math.min(480, width) } }
-      : { resize: { height: Math.min(480, height) } };
+      ? { resize: { width: Math.min(maxEdge, width) } }
+      : { resize: { height: Math.min(maxEdge, height) } };
   const out = await ImageManipulator.manipulateAsync(a.uri, [action], {
     format: ImageManipulator.SaveFormat.JPEG,
     compress: 0.72,

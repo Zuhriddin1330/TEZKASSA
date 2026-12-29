@@ -1,3 +1,5 @@
+import { getReceiptBrand, receiptWithBrand } from "./receipt-brand";
+import { ReceiptBrandEditor, ReceiptBrandHeader } from "./receipt-brand-ui";
 import { Platform } from "react-native";
 import * as Print from "expo-print";
 import {
@@ -18,7 +20,13 @@ import {
   type Unit,
 } from "./units";
 import { Choices, PackFields, SalePicker, newOptions } from "./selling-ui";
-import React, { useState, useRef, useEffect, useCallback } from "react";
+import React, {
+  useState,
+  useRef,
+  useEffect,
+  useCallback,
+  useMemo,
+} from "react";
 import {
   Alert,
   Pressable,
@@ -267,6 +275,16 @@ function StoreApp({
 }: StoreSessionProps) {
   const [db] = useState(() => getStoreDb(grant.id));
   const isOwner = grant.role === "owner";
+  const [brandRevision, setBrandRevision] = useState(0);
+  const brandedSample = useMemo(
+    () =>
+      receiptWithBrand(
+        db,
+        { ...sampleReceipt, brand: getReceiptBrand(db, grant.name) },
+        grant.name,
+      ),
+    [db, grant.name, brandRevision],
+  );
   const readPhoto = useCallback(
     (code: string) => displayedPhoto(db, catalogDb, code),
     [db],
@@ -1112,6 +1130,7 @@ function StoreApp({
         update(emptyCheckout());
         setLastScanned("");
         setPhotoRevision((n) => n + 1);
+        setBrandRevision((n) => n + 1);
         setPrinter(undefined);
         setAir(undefined);
         setPrinterWidth(384);
@@ -1157,13 +1176,14 @@ function StoreApp({
         parseMoney(snapshot.cash),
         parseMoney(snapshot.discount),
         snapshot.packs,
+        grant.name,
       );
       update(emptyCheckout());
       setLastScanned("");
       closeScanner();
       setPayment(false);
       setReceiptOrigin("Kassa");
-      setReceipt(r);
+      setReceipt(receiptWithBrand(db, r, grant.name));
       activeReceipt.current = r.id;
       setPrintStatus("");
       setSettingsFromReceipt(false);
@@ -1299,7 +1319,7 @@ function StoreApp({
       .reduce((a, x) => a + x.quantity, 0);
   function openReceipt(r: Receipt) {
     if (!isOwner) return;
-    setReceipt(r);
+    setReceipt(receiptWithBrand(db, r, grant.name));
     activeReceipt.current = r.id;
     setPrintStatus("");
     setReceiptOrigin("Hisobot");
@@ -1376,6 +1396,7 @@ function StoreApp({
                       flexDirection: "row",
                       gap: 7,
                       alignItems: "center",
+                      flexShrink: 1,
                     }}
                   >
                     <UIIcon
@@ -1395,12 +1416,38 @@ function StoreApp({
                     accessibilityRole="button"
                     accessibilityLabel="Sozlamalar"
                     onPress={() => navigate("Sozlamalar")}
-                    style={{ padding: 7 }}
+                    accessibilityState={{ selected: page === "Sozlamalar" }}
+                    style={({ pressed }) => ({
+                      minWidth: 44,
+                      minHeight: 44,
+                      paddingHorizontal: 10,
+                      borderRadius: 12,
+                      flexDirection: "row",
+                      alignItems: "center",
+                      gap: 6,
+                      backgroundColor:
+                        page === "Yaroqlilik muddati"
+                          ? "#24634F"
+                          : page === "Sozlamalar"
+                            ? "#CDEBDD"
+                            : "#E3F3ED",
+                      opacity: pressed ? 0.7 : 1,
+                    })}
                   >
                     <UIIcon
                       name="settings"
                       color={page === "Yaroqlilik muddati" ? "white" : green}
+                      size={22}
                     />
+                    <Text
+                      style={{
+                        fontSize: 12,
+                        fontWeight: "700",
+                        color: page === "Yaroqlilik muddati" ? "white" : green,
+                      }}
+                    >
+                      Sozlamalar
+                    </Text>
                   </Pressable>
                 </View>
                 {page === "Yaroqlilik muddati" ? (
@@ -2349,6 +2396,7 @@ function StoreApp({
             )}
             {page === "Chek" && receipt && (
               <>
+                <ReceiptBrandHeader receipt={receipt} />
                 <Text style={[s.bold, { color: green }]}>
                   ✓ Savdo saqlangan
                 </Text>
@@ -2665,7 +2713,7 @@ function StoreApp({
                       if (directPrinterAvailable && printer) {
                         await printBluetooth(
                           printer,
-                          { ...sampleReceipt, time: Date.now() },
+                          { ...brandedSample, time: Date.now() },
                           signal,
                         );
                         ensureJobActive(signal);
@@ -2675,7 +2723,7 @@ function StoreApp({
                         );
                       } else {
                         await printReceipt(
-                          { ...sampleReceipt, time: Date.now() },
+                          { ...brandedSample, time: Date.now() },
                           printerWidth === 576 ? 80 : 58,
                           signal,
                           air?.url,
@@ -2700,7 +2748,7 @@ function StoreApp({
                     35 soniyagacha kuting. Kassaga qaytish mumkin.
                   </Text>
                 )}
-                <ReceiptPreview width={printerWidth} />
+                <ReceiptPreview width={printerWidth} sample={brandedSample} />
                 {directPrinterAvailable && printer && (
                   <View style={u.panel}>
                     <Button
@@ -2761,6 +2809,15 @@ function StoreApp({
             {page === "Xodimlar" && isOwner && <OwnerTeam storeId={grant.id} />}
             {page === "Sozlamalar" && (
               <>
+                {isOwner && (
+                  <ReceiptBrandEditor
+                    key={brandRevision}
+                    db={db}
+                    fallback={grant.name}
+                    disabled={cloudBusy}
+                    onSaved={() => setBrandRevision((n) => n + 1)}
+                  />
+                )}
                 <View style={s.list}>
                   <Text style={s.bold}>Hisob va do‘kon</Text>
                   <Text style={s.caption}>{email}</Text>

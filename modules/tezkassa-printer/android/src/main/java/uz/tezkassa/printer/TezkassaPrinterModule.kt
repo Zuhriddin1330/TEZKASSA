@@ -6,6 +6,10 @@ import android.bluetooth.BluetoothSocket
 import android.content.Context
 import android.os.SystemClock
 import android.graphics.Bitmap
+import android.graphics.BitmapFactory
+import android.graphics.RectF
+import android.graphics.Paint
+import android.util.Base64
 import android.graphics.Canvas
 import android.graphics.Color
 import android.text.Layout
@@ -85,10 +89,10 @@ class TezkassaPrinterModule : Module() {
       out.flush()
     }
   }
-  private fun text(out: OutputStream, value: String, width: Int) {
-    val paint = TextPaint().apply { color = Color.BLACK; textSize = 22f; isAntiAlias = true }
+  private fun text(out: OutputStream, value: String, width: Int, center: Boolean = false) {
+    val paint = TextPaint().apply { color = Color.BLACK; textSize = if (center) 31f else 22f; isAntiAlias = true; isFakeBoldText = center }
     val layout = StaticLayout.Builder.obtain(value, 0, value.length, paint, width - 16)
-      .setAlignment(Layout.Alignment.ALIGN_NORMAL).setIncludePad(true).build()
+      .setAlignment(if (center) Layout.Alignment.ALIGN_CENTER else Layout.Alignment.ALIGN_NORMAL).setIncludePad(true).build()
     require(layout.height <= 24000) { "Chek juda uzun" }
     val image = Bitmap.createBitmap(width, maxOf(1, layout.height + 12), Bitmap.Config.ARGB_8888)
     try {
@@ -98,6 +102,27 @@ class TezkassaPrinterModule : Module() {
       layout.draw(c)
       bitmap(out, image)
     } finally { image.recycle() }
+  }
+  // Decode and validate before opening a printer socket. Render on white
+  // and center with preserved aspect ratio for both paper sizes.
+  private fun logo(data: String, width: Int): Bitmap? {
+    if (data.isEmpty()) return null
+    require(data.length <= 100000 && (data.startsWith("data:image/jpeg;base64,") || data.startsWith("data:image/png;base64,")))
+    val raw = Base64.decode(data.substringAfter(','), Base64.DEFAULT)
+    val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+    BitmapFactory.decodeByteArray(raw, 0, raw.size, bounds)
+    require(bounds.outWidth in 1..480 && bounds.outHeight in 1..480) { "Logotip o‘lchami noto‘g‘ri" }
+    val src = BitmapFactory.decodeByteArray(raw, 0, raw.size) ?: error("Logotip ochilmadi")
+    try {
+      val ratio = minOf((width - 32) * 0.70f / src.width, 176f / src.height)
+      val w = maxOf(1f, src.width * ratio)
+      val h = maxOf(1f, src.height * ratio)
+      val image = Bitmap.createBitmap(width, kotlin.math.ceil(h).toInt() + 16, Bitmap.Config.ARGB_8888)
+      val c = Canvas(image)
+      c.drawColor(Color.WHITE)
+      c.drawBitmap(src, null, RectF((width-w)/2, 8f, (width+w)/2, 8f+h), Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG))
+      return image
+    } finally { src.recycle() }
   }
   private fun qr(out: OutputStream, rows: List<String>, width: Int) {
     if (rows.isEmpty()) return
@@ -127,6 +152,24 @@ class TezkassaPrinterModule : Module() {
     }
     AsyncFunction("connect") { address: String ->
       socket(address) { true }
+    }
+    AsyncFunction("printBranded") { address: String, header: String, data: String, value: String, rows: List<String>, width: Int ->
+      require(width == 384 || width == 576)
+      require(header.length in 1..80 && value.length <= 12000)
+      val image = logo(data, width)
+      try {
+        socket(address) { s ->
+          val out = s.outputStream
+          out.write(byteArrayOf(27,64))
+          if (image != null) bitmap(out, image)
+          text(out, header, width, true)
+          text(out, value, width)
+          qr(out, rows, width)
+          out.write(byteArrayOf(10,10,10))
+          out.flush()
+        }
+      } finally { image?.recycle() }
+      true
     }
     AsyncFunction("print") { address: String, value: String, rows: List<String>, width: Int ->
       require(width == 384 || width == 576)

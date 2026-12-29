@@ -764,3 +764,85 @@ console.log(
     assert.ok((await createLabelPdf(testItem, width)).length > 500);
   console.log("OK: 58/80 mm QR label PDF and item scan round trip");
 }
+
+{
+  const {
+    getReceiptBrand,
+    saveReceiptBrand,
+    receiptWithBrand,
+    receiptTitle,
+    validateLogo,
+  } = await import("./receipt-brand.ts");
+  const { PDFName } = await import("pdf-lib");
+  const shop = new DatabaseSync(":memory:");
+  const other = new DatabaseSync(":memory:");
+  for (const db of [shop, other]) {
+    db.execSync = db.exec.bind(db);
+    db.runSync = (s, ...args) => db.prepare(s).run(...args);
+    db.getAllSync = (s, ...args) => db.prepare(s).all(...args);
+    initialize(db);
+    add(db, { code: "01", name: "Suv", price: 5000, cost: 3000, stock: 10 });
+  }
+  const logo =
+    "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jD1sAAAAASUVORK5CYII=";
+  assert.deepEqual(getReceiptBrand(shop, "Baraka Market"), {
+    name: "Baraka Market",
+  });
+  assert.throws(() => saveReceiptBrand(shop, "  ", logo));
+  assert.throws(() => validateLogo("data:image/svg+xml;base64,AAAA"));
+  const brand = saveReceiptBrand(shop, "  Baraka & Market  ", logo);
+  assert.equal(
+    saveReceiptBrand(shop, "Baraka & Market", logo).logoId,
+    brand.logoId,
+  );
+  const sale = sell(shop, "brand1", { "01": 1 }, 5000, 0, {}, "Baraka Market");
+  assert.equal(sale.brand.name, "Baraka & Market");
+  assert.equal(sale.brandLogo, undefined);
+  assert.ok(
+    !shop
+      .prepare("SELECT receipt FROM sales WHERE id='brand1'")
+      .get()
+      .receipt.includes(logo),
+  );
+  saveReceiptBrand(shop, "Yangi Market");
+  const old = receiptWithBrand(
+    shop,
+    JSON.parse(
+      shop.prepare("SELECT receipt FROM sales WHERE id='brand1'").get().receipt,
+    ),
+    "Baraka",
+  );
+  assert.equal(receiptTitle(old), "Baraka & Market");
+  assert.equal(old.brandLogo, logo);
+  assert.equal(
+    receiptWithBrand(shop, sell(shop, "brand2", { "01": 1 }, 5000), "Baraka")
+      .brandLogo,
+    undefined,
+  );
+  const unrelated = receiptWithBrand(
+    other,
+    sell(other, "other", { "01": 1 }, 5000, 0, {}, "Ikkinchi do‘kon"),
+  );
+  assert.equal(receiptTitle(unrelated), "Ikkinchi do‘kon");
+  assert.equal(unrelated.brandLogo, undefined);
+  assert.equal(
+    receiptTitle(
+      receiptWithBrand(shop, { ...r, brand: undefined }, "Eski do‘kon"),
+    ),
+    "Eski do‘kon",
+  );
+  assert.ok(receiptHtml(old).includes("Baraka &amp; Market"));
+  assert.ok(receiptHtml(old).includes(logo));
+  for (const mm of [58, 80]) {
+    const pd = await PDFDocument.load(await createReceiptPdf(old, mm));
+    assert.equal(pd.getPageCount(), 1);
+    const images = pd.getPage(0).node.Resources().lookup(PDFName.of("XObject"));
+    assert.ok(images && images.keys().length > 0);
+  }
+  initialize(shop);
+  assert.equal(shop.prepare("SELECT count(*) n FROM receipt_logos").get().n, 1);
+  assert.equal(receiptWithBrand(shop, sale).brandLogo, logo);
+  console.log(
+    "OK: shop receipt name, unique logo, immutable old receipts, store isolation, HTML and 58/80 mm PDF logo",
+  );
+}

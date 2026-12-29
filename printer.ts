@@ -1,3 +1,4 @@
+import { receiptTitle, validateLogo } from "./receipt-brand";
 import { gross, detail, labelPayload } from "./units.ts";
 import { requireOptionalNativeModule } from "expo";
 import { PermissionsAndroid, Platform, Linking } from "react-native";
@@ -8,6 +9,14 @@ import { ensureJobActive } from "./print-job";
 export type PrinterDevice = { name: string; address: string };
 export type PrinterConfig = PrinterDevice & { width: 384 | 576 };
 type PrinterModule = {
+  printBranded?(
+    address: string,
+    header: string,
+    logo: string,
+    text: string,
+    rows: string[],
+    width: number,
+  ): Promise<boolean>;
   paired(): Promise<PrinterDevice[]>;
   connect(address: string): Promise<boolean>;
   print(
@@ -62,7 +71,6 @@ export async function printBluetooth(
   signal?: AbortSignal,
 ) {
   const text = [
-    "TEZKASSA",
     "FISKAL CHEK EMAS",
     ...(r.test ? ["SINOV CHEKI · SAVDO EMAS"] : []),
     "Chek № " + r.id,
@@ -78,7 +86,11 @@ export async function printBluetooth(
     "Xaridingiz uchun rahmat!",
     "Ichki chek kodi",
   ].join("\n");
-  await printRaster(p, text, "TEZKASSA:" + r.id, signal);
+  let logo = "";
+  try {
+    if (r.brandLogo) logo = validateLogo(r.brandLogo);
+  } catch {}
+  await printRaster(p, text, "TEZKASSA:" + r.id, signal, receiptTitle(r), logo);
 }
 export function printLabelBluetooth(
   p: PrinterConfig,
@@ -102,6 +114,8 @@ async function printRaster(
   text: string,
   payload: string,
   signal?: AbortSignal,
+  header?: string,
+  logo = "",
 ) {
   const q = QRCode.create(payload, { errorCorrectionLevel: "M" });
   const rows = Array.from({ length: q.modules.size }, (_, y) =>
@@ -109,6 +123,19 @@ async function printRaster(
       q.modules.get(y, x) ? "1" : "0",
     ).join(""),
   );
-  if (!(await (await ready(signal)).print(p.address, text, rows, p.width)))
-    throw Error("Printer chekni qabul qilmadi");
+  const module = await ready(signal);
+  if (header && logo && !module.printBranded)
+    throw Error(
+      "Logotipli Bluetooth chek uchun TEZKASSA 1.1 APK versiyasini o‘rnating yoki tizim orqali chop eting.",
+    );
+  const success =
+    header && module.printBranded
+      ? await module.printBranded(p.address, header, logo, text, rows, p.width)
+      : await module.print(
+          p.address,
+          header ? header + "\n" + text : text,
+          rows,
+          p.width,
+        );
+  if (!success) throw Error("Printer chekni qabul qilmadi");
 }

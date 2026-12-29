@@ -1,4 +1,9 @@
 import {
+  initializeReceiptBrand,
+  getReceiptBrand,
+  type ReceiptBrand,
+} from "./receipt-brand.ts";
+import {
   amount,
   gross,
   findCode,
@@ -33,6 +38,9 @@ export type Receipt = {
   subtotal?: number;
   discount?: number;
   test?: boolean;
+  brand?: ReceiptBrand;
+  /** Resolved only for preview/printing; excluded from the persisted sale JSON. */
+  brandLogo?: string;
 };
 type DB = Pick<
   import("expo-sqlite").SQLiteDatabase,
@@ -68,6 +76,7 @@ export function initialize(db: DB) {
   CREATE TABLE IF NOT EXISTS product_groups(code TEXT PRIMARY KEY REFERENCES products(code),category TEXT NOT NULL,favorite INTEGER NOT NULL);
   CREATE VIEW IF NOT EXISTS measured_products AS SELECT p.*,g.category,g.favorite, coalesce(u.unit,'dona') AS unit, u.internal,u.packKind,u.packSize,u.packPrice,u.packCode FROM products p LEFT JOIN product_units u ON u.code=p.code LEFT JOIN product_groups g ON g.code=p.code;`);
   initializePhotos(db);
+  initializeReceiptBrand(db);
 }
 export function products(db: DB) {
   return db.getAllSync<Product>(
@@ -282,6 +291,7 @@ export function sell(
   cash: number,
   discount = 0,
   packs: Basket = {},
+  storeName = "TEZKASSA",
 ): Receipt {
   db.execSync("BEGIN IMMEDIATE");
   try {
@@ -331,6 +341,7 @@ export function sell(
       total,
       profit,
       cash,
+      brand: getReceiptBrand(db, storeName),
     };
     db.runSync(
       "INSERT INTO sales VALUES(?,?,?)",

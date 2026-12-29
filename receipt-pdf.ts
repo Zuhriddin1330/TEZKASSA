@@ -1,3 +1,4 @@
+import { receiptTitle, validateLogo } from "./receipt-brand.ts";
 import { gross, detail, labelPayload } from "./units.ts";
 import { PDFDocument, rgb, type PDFFont } from "pdf-lib";
 import fontkit from "@pdf-lib/fontkit";
@@ -16,7 +17,7 @@ type TextRow = {
 type Row = TextRow | { kind: "rule" } | { kind: "qr" };
 export function receiptRows(r: Receipt): Row[] {
   return [
-    { kind: "text", text: "TEZKASSA", size: 17, center: true, after: 3 },
+    { kind: "text", text: receiptTitle(r), size: 17, center: true, after: 3 },
     { kind: "text", text: "FISKAL CHEK EMAS", size: 9, center: true },
     ...(r.test
       ? [
@@ -102,7 +103,7 @@ export async function createReceiptPdf(
   r: Receipt,
   widthMm: 58 | 80 = 58,
 ): Promise<Uint8Array> {
-  return renderPdf(receiptRows(r), "TEZKASSA:" + r.id, widthMm);
+  return renderPdf(receiptRows(r), "TEZKASSA:" + r.id, widthMm, r.brandLogo);
 }
 export function createLabelPdf(p: Product, widthMm: 58 | 80) {
   return renderPdf(
@@ -122,13 +123,33 @@ export function createLabelPdf(p: Product, widthMm: 58 | 80) {
     widthMm,
   );
 }
-async function renderPdf(rows: Row[], payload: string, widthMm: 58 | 80) {
+async function renderPdf(
+  rows: Row[],
+  payload: string,
+  widthMm: 58 | 80,
+  logoData?: string,
+) {
   const doc = await PDFDocument.create();
   doc.registerFontkit(fontkit);
   const font = await doc.embedFont(receiptFont, { subset: true });
   const width = (widthMm * 72) / 25.4,
     margin = 10,
     contentWidth = width - 2 * margin;
+  let logo: Awaited<ReturnType<typeof doc.embedJpg>> | undefined;
+  if (logoData) {
+    try {
+      const data = validateLogo(logoData);
+      logo = await (data.startsWith("data:image/png")
+        ? doc.embedPng(data)
+        : doc.embedJpg(data));
+    } catch {
+      /* A damaged image must not prevent printing a saved sale. */
+    }
+  }
+  const logoScale = logo
+    ? Math.min(contentWidth / logo.width, 92 / logo.width, 60 / logo.height)
+    : 0;
+  const logoHeight = logo ? logo.height * logoScale + 8 : 0;
   const qr = QRCode.create(payload, { errorCorrectionLevel: "M" });
   const qrWidth = Math.min(contentWidth - 6, 94);
   // Compose pages in chunks so long receipts remain printable on Android.
@@ -139,7 +160,7 @@ async function renderPdf(rows: Row[], payload: string, widthMm: 58 | 80) {
   }[] = [];
   let current = {
     rows: [] as { row: Row; lines?: string[]; height: number }[],
-    height: 2 * margin,
+    height: 2 * margin + logoHeight,
   };
   for (const row of rows) {
     if (row.kind === "text") {
@@ -165,9 +186,20 @@ async function renderPdf(rows: Row[], payload: string, widthMm: 58 | 80) {
     }
   }
   if (current.rows.length) pages.push(current);
-  for (const chunk of pages) {
+  for (const [index, chunk] of pages.entries()) {
     const page = doc.addPage([width, chunk.height]);
     let y = chunk.height - margin;
+    if (index === 0 && logo) {
+      const w = logo.width * logoScale,
+        h = logo.height * logoScale;
+      page.drawImage(logo, {
+        x: (width - w) / 2,
+        y: y - h,
+        width: w,
+        height: h,
+      });
+      y -= logoHeight;
+    }
     for (const item of chunk.rows) {
       const { row, height } = item;
       if (row.kind === "text") {

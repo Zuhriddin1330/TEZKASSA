@@ -1,3 +1,11 @@
+# TEZKASSA 1.1 — Chek dizayni
+
+- Do‘kon egasi Sozlamalar → Chek dizayni orqali nom va ixtiyoriy logotipni belgilaydi. Kassirlar o‘zgartira olmaydi.
+- Nomi dastlab ro‘yxatdan o‘tgan do‘kon nomidan olinadi. Yangi cheklar savdo vaqtidagi nom va logotipga bog‘lanadi. Oldingi versiyadagi cheklarda ro‘yxatdagi do‘kon nomi, logotipsiz chiqadi.
+- Logo mahalliy SQLite va uning zaxirasiga kiradi. Bir xil rasm bitta marta saqlanadi. PDF, tizim printeri/AirPrint va Android SPP ESC/POS chop etishda ko‘rinadi. Termal printer oq-qora chiqadi.
+- Yangilashda avval zaxira oling. Eski APKni o‘chirmang, bir xil EAS loyihasi va mavjud keystore bilan yangilang. Paket nomi o‘zgarmagan. Android versionCode=2. Bluetooth logotipli chek uchun yangi native build zarur.
+- Haqiqiy do‘konda sotishdan avval 58/80 mm printerni sinov cheki bilan tekshiring. Chek fiskal emas.
+
 # TEZKASSA 1.0 · Android va iOS
 
 ## 0.9 dan yangilash

@@ -1,6 +1,7 @@
+import { receiptTitle } from "./receipt-brand";
 import { qty } from "./units";
 import React from "react";
-import { View, Text, Pressable, StyleSheet } from "react-native";
+import { View, Text, Pressable, StyleSheet, Image } from "react-native";
 import Svg, { Path, Rect, Circle } from "react-native-svg";
 import { money, receiptQR } from "./receipt";
 import type { Receipt, ExpiryBatch } from "./ledger";
@@ -38,7 +39,7 @@ const paths: Record<IconName, string> = {
   printer: "M6 9V3h12v6M6 17H3V9h18v8h-3M6 14h12v7H6zM17 12h1",
   scan: "M8 3H3v5M16 3h5v5M3 16v5h5M21 16v5h-5M7 7v10M10 7v10M14 7v10M17 7v10",
   settings:
-    "M12 3l2 3 3-1 2 3-1 3 3 2-2 3-3 1-1 3h-4l-1-3-3-1-2-3 3-2-1-3 2-3 3 1zM12 9a3 3 0 100 6 3 3 0 000-6",
+    "M10.3 2.8h3.4l.8 3 1.7.9 3-.8 1.7 2.9-2.2 2.2v2l2.2 2.2-1.7 2.9-3-.8-1.7.9-.8 3h-3.4l-.8-3-1.7-.9-3 .8-1.7-2.9 2.2-2.2v-2L3.1 8.8l1.7-2.9 3 .8 1.7-.9z",
   receipt: "M5 3h14v18l-3-2-4 2-4-2-3 2V3zM8 8h8M8 12h8M8 16h5",
   chevron: "M9 5l7 7-7 7",
   back: "M15 5l-7 7 7 7M8 12h13",
@@ -65,6 +66,16 @@ export function UIIcon({
         strokeLinecap="round"
         strokeLinejoin="round"
       />
+      {name === "settings" && (
+        <Circle
+          cx={12}
+          cy={12}
+          r={3.2}
+          stroke={color}
+          strokeWidth={1.9}
+          fill="none"
+        />
+      )}
       {name === "cart" && (
         <>
           <Circle cx={9} cy={20} r={1.3} fill={color} />
@@ -504,6 +515,13 @@ export function ReceiptPreview({
           { width: width === 384 ? "92%" : "100%", maxWidth: 330 },
         ]}
       >
+        {!!sample.brandLogo && (
+          <Image
+            source={{ uri: sample.brandLogo }}
+            resizeMode="contain"
+            style={{ width: 110, height: 66, alignSelf: "center" }}
+          />
+        )}
         <Text
           style={{
             fontSize: 20,
@@ -512,7 +530,7 @@ export function ReceiptPreview({
             color: "#111",
           }}
         >
-          TEZKASSA
+          {receiptTitle(sample)}
         </Text>
         <Text style={{ textAlign: "center", fontSize: 12, color: "#111" }}>
           SINOV CHEKI · FISKAL CHEK EMAS
