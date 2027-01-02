@@ -1,3 +1,4 @@
+import { continuousScanner } from "./scan-gate";
 import { getReceiptBrand, receiptWithBrand } from "./receipt-brand";
 import { ReceiptBrandEditor, ReceiptBrandHeader } from "./receipt-brand-ui";
 import { Platform } from "react-native";
@@ -43,6 +44,7 @@ import {
   Linking,
   Switch,
   ActivityIndicator,
+  Image,
 } from "react-native";
 import { SafeAreaProvider, SafeAreaView } from "react-native-safe-area-context";
 import { CameraView, useCameraPermissions } from "expo-camera";
@@ -792,8 +794,11 @@ function StoreApp({
   const formScanRequest = useRef(0);
   const [scanAdd, setScanAdd] = useState(false);
   const [camera, setCamera] = useState(false);
-  const [armed, setArmed] = useState(false);
+  const scanGate = useRef(continuousScanner());
   const scanLock = useRef(true);
+  const scanRequest = useRef(0);
+  const scanOpening = useRef(false);
+  const [scanStatus, setScanStatus] = useState("");
   const [permission, request] = useCameraPermissions();
   const [payment, setPayment] = useState(false);
   const [discountOpen, setDiscountOpen] = useState(false);
@@ -865,8 +870,8 @@ function StoreApp({
       change(p, -p.packSize!, -1);
     else change(p, subtract ? -1 : 1);
   }
-  function change(p: Product, n: number, k = 0) {
-    attempt(() => {
+  function change(p: Product, n: number, k = 0, fromScanner = false) {
+    try {
       if (
         n > 0 &&
         batches.some(
@@ -880,16 +885,21 @@ function StoreApp({
       gross(p, next.basket[p.code] || 0, next.packs?.[p.code] || 0);
       update(next);
       if (n > 0) lookupPhoto(p.code);
-    });
+      return true;
+    } catch (e) {
+      const message = e instanceof Error ? e.message : String(e);
+      if (fromScanner) setScanStatus(message);
+      else Alert.alert("Tekshiring", message);
+      return false;
+    }
   }
   function closeScanner() {
+    scanRequest.current++;
+    scanOpening.current = false;
     scanLock.current = true;
-    setArmed(false);
+    scanGate.current.reset();
     setCamera(false);
-  }
-  function arm() {
-    scanLock.current = false;
-    setArmed(true);
+    setScanStatus("");
   }
   function closeExpiryScanner() {
     expiryRequest.current++;
@@ -956,6 +966,10 @@ function StoreApp({
   }
   useEffect(() => {
     const listener = BackHandler.addEventListener("hardwareBackPress", () => {
+      if (!scanLock.current) {
+        closeScanner();
+        return true;
+      }
       if (page === "Chek") {
         navigate(receiptOrigin);
         return true;
@@ -1062,41 +1076,64 @@ function StoreApp({
     setAdding(true);
   }
   async function startScan() {
+    if (scanOpening.current || !scanLock.current) return;
+    scanOpening.current = true;
+    const generation = ++scanRequest.current;
     try {
-      if (permission?.granted || (await request()).granted) {
+      const granted = permission?.granted || (await request()).granted;
+      if (generation !== scanRequest.current) return;
+      if (granted) {
         Keyboard.dismiss();
+        scanGate.current.reset();
+        scanLock.current = false;
+        setScanStatus("Kodni kameraga qarating");
         setCamera(true);
-        arm();
       } else
         Alert.alert(
           "Kamera ruxsati kerak",
           "Mahsulotni qidiruv orqali ham qo‘shish mumkin.",
         );
     } catch {
-      Alert.alert("Kamera ochilmadi");
+      if (generation === scanRequest.current) Alert.alert("Kamera ochilmadi");
+    } finally {
+      if (generation === scanRequest.current) scanOpening.current = false;
     }
   }
   function scanned(code: string, type: string) {
     if (scanLock.current) return;
-    scanLock.current = true;
-    setArmed(false);
     if (!/^\d{1,32}$/.test(code)) {
-      Alert.alert(
-        "Mahsulot kodi aniqlanmadi. Shtrix-kod yoki GTIN ni skanerlang.",
-      );
+      if (!scanGate.current.accept("invalid:" + code)) return;
+      setScanStatus("Shtrix-kod yoki GTIN ni skanerlang.");
       return;
     }
     const p = findCode(items, code);
+    const pack = !!p && sameCode(p.packCode || "", code);
+    // Canonicalize equivalent UPC/EAN representations before throttling.
+    if (
+      !scanGate.current.accept(
+        p ? p.code + (pack ? ":pack" : ":unit") : "unknown:" + code,
+      )
+    )
+      return;
     if (p) {
-      if (sameCode(p.packCode || "", code)) change(p, p.packSize!, 1);
-      else if (scale(p) > 1) chooseSale(p);
-      else change(p, 1);
-      setLastScanned(p.code);
-      lookupPhoto(p.code);
-      patch({ query: "" });
-    } else if (type === "qr" || type === "datamatrix")
-      Alert.alert("Kod omborda yo‘q", "Avval mahsulotni omborga kiriting.");
-    else addForm(code, true);
+      if (scale(p) > 1) {
+        // Quantity entry for weighed goods remains intentional.
+        chooseSale(p);
+        setLastScanned(p.code);
+        return;
+      }
+      const ok = pack ? change(p, p.packSize!, 1, true) : change(p, 1, 0, true);
+      if (ok) {
+        setLastScanned(p.code);
+        setScanStatus("✓ " + p.name + " · Savatga qo‘shildi");
+        patch({ query: "" });
+      }
+    } else if (type === "qr" || type === "datamatrix" || !isOwner)
+      setScanStatus("Kod omborda yo‘q. Do‘kon egasiga murojaat qiling.");
+    else {
+      // Unknown barcode must be registered before a sale.
+      addForm(code, true);
+    }
   }
   function accountExit(action: () => void) {
     if (cloudLock.current) return;
@@ -1399,9 +1436,10 @@ function StoreApp({
                       flexShrink: 1,
                     }}
                   >
-                    <UIIcon
-                      name="store"
-                      color={page === "Yaroqlilik muddati" ? "white" : green}
+                    <Image
+                      source={require("./assets/birkassa.png")}
+                      style={{ width: 30, height: 30, borderRadius: 8 }}
+                      accessibilityLabel="BIRKASSA logotipi"
                     />
                     <Text
                       style={[
@@ -1409,7 +1447,7 @@ function StoreApp({
                         page === "Yaroqlilik muddati" && { color: "white" },
                       ]}
                     >
-                      TEZKASSA
+                      BIRKASSA
                     </Text>
                   </View>
                   <Pressable
@@ -1612,28 +1650,37 @@ function StoreApp({
                               "datamatrix",
                             ],
                           }}
-                          onBarcodeScanned={
-                            armed
-                              ? ({ data, type }) =>
-                                  scanned(scanCode(data, type), type)
-                              : undefined
+                          onBarcodeScanned={({ data, type }) =>
+                            scanned(scanCode(data, type), type)
                           }
+                          onMountError={() => {
+                            closeScanner();
+                            Alert.alert(
+                              "Kamera ochilmadi",
+                              "Qayta urinib ko‘ring.",
+                            );
+                          }}
                         />
                         <View pointerEvents="none" style={s.scanFrame} />
                       </View>
+                      <Text
+                        accessibilityLiveRegion="polite"
+                        style={{
+                          color: "white",
+                          fontWeight: "700",
+                          fontSize: 14,
+                        }}
+                      >
+                        {scanStatus}
+                      </Text>
                       <View style={s.row}>
-                        <View style={{ flex: 1 }}>
-                          <Button
-                            tone="dark"
-                            title={
-                              armed
-                                ? "Kodni kameraga qarating"
-                                : "Keyingi mahsulotni skanerlash"
-                            }
-                            disabled={armed}
-                            onPress={arm}
-                          />
-                        </View>
+                        <Text
+                          style={{ color: "#D3E7DF", fontSize: 12, flex: 1 }}
+                        >
+                          Keyingi kodni qarating. Bir xil kodda mahsulotni
+                          kameradan uzoqlashtirib, 2 soniyadan keyin qayta
+                          qarating yoki savatdagi + ni bosing.
+                        </Text>
                         <Button
                           tone="light"
                           title="Yopish"
@@ -1938,7 +1985,7 @@ function StoreApp({
                   disabled={exportBusy}
                   onPress={() =>
                     runExport(() =>
-                      shareCsv("TEZKASSA-ombor.csv", stockCsv(items, archived)),
+                      shareCsv("BIRKASSA-ombor.csv", stockCsv(items, archived)),
                     )
                   }
                 />
@@ -2171,7 +2218,7 @@ function StoreApp({
                   onPress={() =>
                     runExport(() =>
                       shareCsv(
-                        "TEZKASSA-harakatlar.csv",
+                        "BIRKASSA-harakatlar.csv",
                         movementsCsv(filteredHistory),
                       ),
                     )
@@ -2319,7 +2366,7 @@ function StoreApp({
                   onPress={() =>
                     runExport(() =>
                       shareCsv(
-                        "TEZKASSA-kunlik-hisobot.csv",
+                        "BIRKASSA-kunlik-hisobot.csv",
                         reportsCsv(dates),
                       ),
                     )
@@ -2788,7 +2835,7 @@ function StoreApp({
                 {!ios && !directPrinterAvailable && (
                   <Text style={s.caption}>
                     Expo Go oddiy Bluetooth ESC/POS printeriga bevosita ulana
-                    olmaydi. TEZKASSA APK ni o‘rnating, so‘ng Bluetooth juftlash
+                    olmaydi. BIRKASSA APK ni o‘rnating, so‘ng Bluetooth juftlash
                     va Ulanish tugmasidan foydalaning. Hozir Android tanigan
                     printer yoki PDF orqali chop etishingiz mumkin.
                   </Text>

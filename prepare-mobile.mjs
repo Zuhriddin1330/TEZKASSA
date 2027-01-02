@@ -1,11 +1,11 @@
-// Run from the TEZKASSA project root with Node 24.
+// Run from the BIRKASSA project root with Node 24.
 import { existsSync, readFileSync, writeFileSync, copyFileSync } from "node:fs";
 import { parseEnv } from "node:util";
 const read = path => readFileSync(path,"utf8").replace(/^\uFEFF/,"");
 const fail = message => {console.error(message); process.exit(1)};
 const app = JSON.parse(read("app.json"));
-if (app.expo.android.package !== "uz.tezkassa.app" || !existsSync("assets/tezkassa.png"))
-  fail("TEZKASSA papkasi yoki assets/tezkassa.png topilmadi.");
+if (app.expo.android.package !== "uz.tezkassa.app" || !existsSync("assets/birkassa.png"))
+  fail("BIRKASSA papkasi yoki assets/birkassa.png topilmadi.");
 const env = {};
 for (const file of [".env",".env.local"]) {
   if (existsSync(file)) Object.assign(env,parseEnv(read(file)));
@@ -25,13 +25,14 @@ async function check(path, method, label) {
 }
 await check("/auth/v1/settings","GET","Supabase Auth");
 await check("/functions/v1/tez-admin","OPTIONS","tez-admin OPTIONS");
-const icon = "./assets/tezkassa.png";
+const icon = "./assets/birkassa.png";
+app.expo.name = "BIRKASSA";
 app.expo.icon = icon;
-app.expo.android.adaptiveIcon = {foregroundImage:icon,backgroundColor:"#005443"};
+app.expo.android.adaptiveIcon = {foregroundImage:icon,backgroundColor:"#082B53"};
 const next = JSON.stringify(app,null,2)+"\n";
 if (read("app.json") !== next) {
   if (!existsSync(".env.app-json-backup")) copyFileSync("app.json",".env.app-json-backup");
   writeFileSync("app.json",next);
 }
 writeFileSync(".env.tez-public","EXPO_PUBLIC_SUPABASE_URL="+url+"\nEXPO_PUBLIC_SUPABASE_PUBLISHABLE_KEY="+key+"\n");
-console.log("TEZKASSA tayyor. Login va zaxirani telefonda sinang.");
+console.log("BIRKASSA tayyor. Login va zaxirani telefonda sinang.");

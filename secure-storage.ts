@@ -23,16 +23,16 @@ export function secureSessionStorage(kv: SecureKV, generation: () => string) {
     if (!value) return null;
     try {
       const p = JSON.parse(value);
-      return typeof p.g === "string" &&
+      if (
+        typeof p.g === "string" &&
         /^[A-Za-z0-9_-]+$/.test(p.g) &&
         Number.isInteger(p.n) &&
         p.n >= 1 &&
         p.n <= 128
-        ? p
-        : null;
-    } catch {
-      return null;
-    }
+      )
+        return p;
+    } catch {}
+    throw Error("Secure session metadata cannot be read");
   };
   const part = (key: string, g: string, i: number) =>
     base(key) + "." + g + "." + i;
@@ -54,7 +54,8 @@ export function secureSessionStorage(kv: SecureKV, generation: () => string) {
             kv.getItemAsync(part(key, p.g, i)),
           ),
         );
-        if (values.some((v) => v === null)) return null;
+        if (values.some((v) => v === null))
+          throw Error("Secure session data is incomplete");
         return values.join("");
       }),
     setItem: (key: string, value: string) =>
@@ -81,7 +82,7 @@ export function secureSessionStorage(kv: SecureKV, generation: () => string) {
       }),
     removeItem: (key: string) =>
       serial(key, async () => {
-        const old = await pointer(key);
+        const old = await pointer(key).catch(() => null);
         await kv.deleteItemAsync(base(key));
         await cleanup(key, old);
       }),

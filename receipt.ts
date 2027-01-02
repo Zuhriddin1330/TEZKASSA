@@ -10,7 +10,7 @@ async function pdfFile(r: Receipt, width: 58 | 80, signal: AbortSignal) {
   const bytes = await createReceiptPdf(r, width);
   ensureJobActive(signal);
   const name =
-    "TEZKASSA-" +
+    "BIRKASSA-" +
     r.id.replace(/[^a-zA-Z0-9_-]/g, "_") +
     "-" +
     Date.now() +
@@ -46,7 +46,7 @@ export async function shareReceipt(
   ensureJobActive(signal);
   await Sharing.shareAsync(file.uri, {
     mimeType: "application/pdf",
-    dialogTitle: "TEZKASSA cheki",
+    dialogTitle: "BIRKASSA cheki",
   });
 }
 

@@ -1,3 +1,29 @@
+# BIRKASSA 1.2 — yangi brend, sessiya va uzluksiz skaner
+
+- Ilovaning ko‘rinadigan nomi va logotipi BIRKASSA. EAS loyihasi, Android package, iOS bundle ID, SQLite, SecureStore, eski chek QR kodi, Supabase RPC/bucket va GitHub repo texnik nomlari saqlangan. Mavjud do‘konlar, tarix va logotipli cheklar o‘zgarmaydi.
+- Hisob tokenlari SecureStore orqali saqlanadi; parol saqlanmaydi. Sovuq ishga tushishda Supabase sessiyasi tiklanadi va do‘kon/qurilma huquqi serverda tekshiriladi. Avval tanlangan do‘kon avtomatik ochiladi; birinchi yangilanishdan keyin uni bir marta tanlash kerak bo‘lishi mumkin. Tarmoq yoki xotira xatosida qayta tekshirish tugmasi chiqadi. Haqiqiy bekor qilingan yoki yo‘q sessiya uchun yana login kerak. Internet bilan ochish talab qilinadi; faol do‘kon sessiyasidagi avvalgi 4 soatgacha offline cheklov saqlanadi.
+- Kassada kamera ruxsati OS tomonidan beriladi, har mahsulotdan so‘ng skaner to‘xtamaydi. Bir xil shtrix-kod kamerada turganda ketma-ket sanalmaydi. Keyingi yangi kod darhol qabul qilinadi; bir xil kodli navbatdagi mahsulotda kameradan uzoqlashtirib taxminan 2 soniya kuting yoki savatdagi + orqali miqdorni kiriting. Vaznli mahsulot va noma’lum kod uchun miqdor/ombor oynasi kerak. Kamera apparatida sinash talab etiladi.
+- Mahsulot, sotuv va chek ma’lumotlari SQLite da, tokenga oid sirlar SecureStore da. SQLite bazasi alohida shifrlanmagan. Supabase maxfiy kalitlari APK/GitHubga kiritilmaydi. SQL/RLS, role va qurilma testlari bor; real serverda RLS, zaxira, hisobni bloklash va fizik telefon sinovlari ham kerak.
+
+## 1.0 yoki 1.1 dan yangilash (Windows, Node 24)
+
+1. Telefonning eski ilovasida do‘kon egasi sifatida SQLite va bulut zaxirasini saqlang. Eski APKni o‘chirmang.
+2. Avvalgi ishlaydigan loyiha papkasidan quyidagini bajaring:
+
+```powershell
+Invoke-WebRequest "https://raw.githubusercontent.com/Zuhriddin1330/TEZKASSA/v1.2.0/update-1.2.mjs" -OutFile ".\update-1.2.mjs" -UseBasicParsing
+node .\update-1.2.mjs
+npm ci
+npm run typecheck
+npm test
+npx eas-cli@latest build --platform android --profile preview
+```
+
+3. Mavjud EAS loyiha va eski keystore ishlatilishi shart. Yangi APKni eski APK ustiga o‘rnating, o‘chirmang. Internet orqali login/do‘konni bir marta tekshiring, ilovani to‘liq yopib oching. Skanerda turli mahsulotlar, bir xil kod, qoldiq nazorati va chekni sinang. Supabase migratsiyasini qayta ishlatish shart emas.
+4. iOS uchun Apple imzolash va qurilma ruxsatlari kerak; Android APK iPhone'ga o‘rnatilmaydi.
+
+---
+
 # TEZKASSA 1.1 — Chek dizayni
 
 - Do‘kon egasi Sozlamalar → Chek dizayni orqali nom va ixtiyoriy logotipni belgilaydi. Kassirlar o‘zgartira olmaydi.

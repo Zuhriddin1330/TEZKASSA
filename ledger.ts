@@ -291,7 +291,7 @@ export function sell(
   cash: number,
   discount = 0,
   packs: Basket = {},
-  storeName = "TEZKASSA",
+  storeName = "BIRKASSA",
 ): Receipt {
   db.execSync("BEGIN IMMEDIATE");
   try {

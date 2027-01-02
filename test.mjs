@@ -543,7 +543,7 @@ assert.equal(result08.data, png08);
 assert.equal(calls08.length, 2);
 assert.ok(
   calls08[0][0].includes(code08) &&
-    calls08[0][1].headers["User-Agent"].includes("TEZKASSA"),
+    calls08[0][1].headers["User-Agent"].includes("BIRKASSA"),
 );
 assert.equal(
   await fetchCatalogPhoto("001", new AbortController().signal, () => {
@@ -618,6 +618,26 @@ assert.equal(await secure.getItem("session"), "new");
 await secure.removeItem("session");
 assert.equal(await secure.getItem("session"), null);
 assert.equal(kv.size, 0);
+// Re-create the adapter to model a process restart with unchanged SecureStore.
+const restarted = secureSessionStorage(
+  {
+    getItemAsync: async (key) => kv.get(key) ?? null,
+    setItemAsync: async (key, value) => {
+      kv.set(key, value);
+    },
+    deleteItemAsync: async (key) => {
+      kv.delete(key);
+    },
+  },
+  () => String(++generation),
+);
+await secure.setItem("session", large);
+assert.equal(await restarted.getItem("session"), large);
+const pointer = JSON.parse(kv.get("tk09.session"));
+kv.delete("tk09.session." + pointer.g + ".0");
+await assert.rejects(restarted.getItem("session"), /incomplete/);
+await restarted.removeItem("session");
+assert.equal(await restarted.getItem("session"), null);
 console.log(
   "OK: isolated local databases, bounded offline access, atomic secure session storage",
 );
@@ -846,3 +866,58 @@ console.log(
     "OK: shop receipt name, unique logo, immutable old receipts, store isolation, HTML and 58/80 mm PDF logo",
   );
 }
+
+const { continuousScanner } = await import("./scan-gate.ts");
+const gate = continuousScanner();
+assert.equal(gate.accept("100", 0), true);
+assert.equal(gate.accept("100", 500), false);
+assert.equal(gate.accept("200", 501), true);
+assert.equal(gate.accept("100", 800), false);
+assert.equal(gate.accept("200", 900), false);
+assert.equal(gate.accept("100", 1500), false);
+assert.equal(gate.accept("100", 2000), false);
+assert.equal(gate.accept("100", 3900), true);
+gate.reset();
+assert.equal(gate.accept("100", 3901), true);
+const { restoreSession } = await import("./session-restore.ts");
+const sessionResult = { user: { id: "user" } };
+assert.deepEqual(
+  await restoreSession(
+    async () => ({ data: { session: sessionResult }, error: null }),
+    async () => "stored",
+  ),
+  { session: sessionResult, retry: false },
+);
+assert.deepEqual(
+  await restoreSession(
+    async () => ({ data: { session: null }, error: new Error("network") }),
+    async () => "stored",
+  ),
+  { session: null, retry: true },
+);
+assert.deepEqual(
+  await restoreSession(
+    async () => ({ data: { session: null }, error: new Error("revoked") }),
+    async () => null,
+  ),
+  { session: null, retry: false },
+);
+assert.deepEqual(
+  await restoreSession(
+    async () => {
+      throw Error("storage");
+    },
+    async () => null,
+  ),
+  { session: null, retry: true },
+);
+assert.deepEqual(
+  await restoreSession(
+    async () => ({ data: { session: null }, error: null }),
+    async () => null,
+  ),
+  { session: null, retry: false },
+);
+console.log(
+  "OK: continuous scanning, duplicate suppression, persistent-session recovery",
+);

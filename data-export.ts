@@ -12,12 +12,12 @@ export async function shareCsv(name: string, content: string) {
   file.write(content);
   await Sharing.shareAsync(file.uri, {
     mimeType: "text/csv",
-    dialogTitle: "TEZKASSA hisoboti",
+    dialogTitle: "BIRKASSA hisoboti",
   });
 }
 export async function shareBackup(db: SQLiteDatabase) {
   if (!(await Sharing.isAvailableAsync())) throw Error("Ulashish mavjud emas");
-  const name = "TEZKASSA-" + Date.now() + ".sqlite";
+  const name = "BIRKASSA-" + Date.now() + ".sqlite";
   const target = await openDatabaseAsync(
     name,
     { useNewConnection: true },
@@ -37,6 +37,6 @@ export async function shareBackup(db: SQLiteDatabase) {
   const file = new File(Paths.cache, name);
   await Sharing.shareAsync(file.uri, {
     mimeType: "application/octet-stream",
-    dialogTitle: "TEZKASSA zaxira nusxasi",
+    dialogTitle: "BIRKASSA zaxira nusxasi",
   });
 }

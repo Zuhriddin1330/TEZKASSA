@@ -1,5 +1,5 @@
 import { catalogImageUrl, gtin, validatePhoto } from "./photo-store.ts";
-const agent = "TEZKASSA/0.8 (https://github.com/Zuhriddin1330/TEZKASSA)";
+const agent = "BIRKASSA/1.2 (https://github.com/Zuhriddin1330/TEZKASSA)";
 const alphabet =
   "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
 const MAX_BYTES = 500000;

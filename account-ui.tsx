@@ -4,6 +4,7 @@ import {
   Alert,
   AppState,
   KeyboardAvoidingView,
+  Image,
   Pressable,
   ScrollView,
   StyleSheet,
@@ -12,6 +13,7 @@ import {
   View,
 } from "react-native";
 import { SafeAreaProvider, SafeAreaView } from "react-native-safe-area-context";
+import { restoreSession } from "./session-restore";
 import type { Session } from "@supabase/supabase-js";
 import { UIIcon, forest, u } from "./overview-ui";
 import {
@@ -34,6 +36,7 @@ import {
   type StoreEntry,
   type StoreGrant,
   accessDeadline,
+  uuidValid,
   denyMessage,
 } from "./account-types";
 const green = "#087F5B",
@@ -133,18 +136,11 @@ function Field({
 function Brand({ subtitle }: { subtitle: string }) {
   return (
     <View style={{ alignItems: "center", gap: 9, paddingVertical: 22 }}>
-      <View
-        style={{
-          width: 68,
-          height: 68,
-          borderRadius: 19,
-          backgroundColor: forest,
-          alignItems: "center",
-          justifyContent: "center",
-        }}
-      >
-        <UIIcon name="store" size={40} color="white" />
-      </View>
+      <Image
+        source={require("./assets/birkassa.png")}
+        style={{ width: 80, height: 80, borderRadius: 20 }}
+        accessibilityLabel="BIRKASSA logotipi"
+      />
       <Text
         style={{
           fontSize: 28,
@@ -153,7 +149,7 @@ function Brand({ subtitle }: { subtitle: string }) {
           color: forest,
         }}
       >
-        TEZKASSA
+        BIRKASSA
       </Text>
       <Text style={{ fontSize: 13, color: muted }}>{subtitle}</Text>
     </View>
@@ -223,7 +219,7 @@ function Login({
           onPress={() =>
             Alert.alert(
               "Parolni tiklash",
-              "Do‘kon egasi — TEZKASSA administratoriga, kassir — do‘kon egasiga murojaat qiling. Ular vaqtinchalik parol yaratadi.",
+              "Do‘kon egasi — BIRKASSA administratoriga, kassir — do‘kon egasiga murojaat qiling. Ular vaqtinchalik parol yaratadi.",
             )
           }
         >
@@ -240,7 +236,7 @@ function Login({
         </Pressable>
       </View>
       <Text style={a.caption}>
-        Hisobni TEZKASSA administratori yoki do‘kon egasi yaratadi. Ochiq
+        Hisobni BIRKASSA administratori yoki do‘kon egasi yaratadi. Ochiq
         ro‘yxatdan o‘tish yo‘q.
       </Text>
     </Screen>
@@ -440,7 +436,7 @@ export function AdminPanel({
       <View style={a.row}>
         <UIIcon name="settings" size={30} />
         <View style={{ flex: 1 }}>
-          <Text style={a.title}>TEZKASSA ADMIN</Text>
+          <Text style={a.title}>BIRKASSA ADMIN</Text>
           <Text style={a.caption}>{email}</Text>
         </View>
         <Action title="Chiqish" light onPress={onLogout} />
@@ -811,6 +807,9 @@ export function AuthGateway({
 }) {
   const [session, setSession] = useState<Session | null>(null),
     [boot, setBoot] = useState(true),
+    [bootError, setBootError] = useState(false),
+    [bootRetry, setBootRetry] = useState(0),
+    [restoringStore, setRestoringStore] = useState(false),
     [busy, setBusy] = useState(false),
     [message, setMessage] = useState(""),
     [access, setAccess] = useState<AccountAccess>(),
@@ -820,7 +819,9 @@ export function AuthGateway({
   const deadline = useRef(0),
     lock = useRef(false),
     epoch = useRef(0),
-    logoutFlag = useRef(false);
+    logoutFlag = useRef(false),
+    autoRestored = useRef<string | undefined>(undefined);
+  const storeKey = (user: string) => "tezkassa-last-store-v12-" + user;
   const uid = session?.user.id;
   useEffect(() => {
     if (!supabase) {
@@ -828,27 +829,31 @@ export function AuthGateway({
       return;
     }
     let alive = true;
-    const { data: sub } = supabase.auth.onAuthStateChange((event, s) => {
-      if (!alive || logoutFlag.current) return;
-      setSession(s);
-      setBoot(false);
+    setBoot(true);
+    setBootError(false);
+    const auth = supabase.auth;
+    const { data: sub } = auth.onAuthStateChange((event, next) => {
+      if (!alive || logoutFlag.current || event === "INITIAL_SESSION") return;
+      setSession(next);
       if (event === "SIGNED_OUT") {
         epoch.current++;
+        autoRestored.current = undefined;
         setGrant(undefined);
         setAccess(undefined);
+        setRestoringStore(false);
       }
     });
-    void supabase.auth
-      .getSession()
-      .then(({ data }) => {
-        if (alive && !logoutFlag.current) {
-          setSession(data.session);
-          setBoot(false);
-        }
-      })
-      .catch(() => {
-        if (alive) setBoot(false);
-      });
+    // INITIAL_SESSION can report null when refresh has a transient network
+    // error. Resolve the explicit result instead of showing the login prematurely.
+    void restoreSession(
+      () => auth.getSession(),
+      () => authStorage.getItem(authStorageKey),
+    ).then((result) => {
+      if (!alive || logoutFlag.current) return;
+      setSession(result.session);
+      setBootError(result.retry);
+      setBoot(false);
+    });
     const app = AppState.addEventListener("change", (state) => {
       if (state === "active") supabase?.auth.startAutoRefresh();
       else supabase?.auth.stopAutoRefresh();
@@ -860,7 +865,7 @@ export function AuthGateway({
       app.remove();
       supabase?.auth.stopAutoRefresh();
     };
-  }, []);
+  }, [bootRetry]);
   useEffect(() => {
     if (!uid) {
       setAccess(undefined);
@@ -915,13 +920,25 @@ export function AuthGateway({
     setAccess(undefined);
     setSession(null);
     setOffline(false);
+    setBootError(false);
+    setBoot(false);
+    setRestoringStore(false);
+    autoRestored.current = undefined;
     setMessage("");
+    try {
+      if (uid) await authStorage.removeItem(storeKey(uid));
+    } catch {}
     try {
       await client().auth.signOut({ scope: "local" });
     } catch {}
     try {
       await authStorage.removeItem(authStorageKey);
     } catch {
+      setMessage(
+        "Saqlangan sessiyani o‘chirib bo‘lmadi. Qurilma sozlamalarini tekshiring va qayta chiqing.",
+      );
+      setBootError(true);
+      logoutFlag.current = false;
     } finally {
       lock.current = false;
       setBusy(false);
@@ -931,24 +948,33 @@ export function AuthGateway({
     epoch.current++;
     setGrant(undefined);
     setOffline(false);
+    if (uid) {
+      autoRestored.current = uid;
+      void authStorage.removeItem(storeKey(uid)).catch(() => {});
+    }
     setRefresh((n) => n + 1);
   }
-  async function enter(store: StoreEntry) {
+  async function enter(store: StoreEntry, restoring = false) {
     if (lock.current) return;
     lock.current = true;
     setBusy(true);
     setMessage("");
     const generation = ++epoch.current;
     try {
-      const result = await claimStore(store.id, true);
+      const result = await claimStore(store.id, !restoring);
       if (generation !== epoch.current) return;
-      if (!result.allowed) throw Error(denyMessage(result.reason));
+      if (!result.allowed) {
+        if (uid) await authStorage.removeItem(storeKey(uid)).catch(() => {});
+        throw Error(denyMessage(result.reason));
+      }
       if (result.id !== store.id || !["owner", "cashier"].includes(result.role))
         throw Error("Server javobi mos emas");
       deadline.current = accessDeadline(result);
       if (deadline.current <= Date.now()) throw Error("Obuna muddati tugagan");
       setOffline(false);
-      setGrant(result);
+      if (uid)
+        await authStorage.setItem(storeKey(uid), store.id).catch(() => {});
+      if (generation === epoch.current) setGrant(result);
     } catch (e) {
       if (generation === epoch.current) setMessage(errText(e));
     } finally {
@@ -956,6 +982,48 @@ export function AuthGateway({
       setBusy(false);
     }
   }
+  // Remember only the selected store ID, scoped to the signed-in user.
+  // A cold start still calls tk_access and tk_claim_device; no local bypass.
+  useEffect(() => {
+    if (
+      !uid ||
+      !access ||
+      access.admin ||
+      grant ||
+      access.stores.some((s) => s.must_change_password && s.active) ||
+      autoRestored.current === uid ||
+      lock.current
+    )
+      return;
+    autoRestored.current = uid;
+    let live = true;
+    const generation = epoch.current;
+    setRestoringStore(true);
+    void authStorage
+      .getItem(storeKey(uid))
+      .then(async (saved) => {
+        if (
+          !live ||
+          generation !== epoch.current ||
+          !saved ||
+          !uuidValid(saved)
+        )
+          return;
+        const store = access.stores.find((s) => s.id === saved && s.active);
+        if (store) await enter(store, true);
+        else await authStorage.removeItem(storeKey(uid));
+      })
+      .catch(() => {
+        if (live)
+          setMessage("Saqlangan do‘konni ochib bo‘lmadi. Do‘konni tanlang.");
+      })
+      .finally(() => {
+        if (live) setRestoringStore(false);
+      });
+    return () => {
+      live = false;
+    };
+  }, [uid, access]);
   const grantId = grant?.id;
   useEffect(() => {
     if (!grantId || !uid) return;
@@ -981,6 +1049,7 @@ export function AuthGateway({
         const result = await claimStore(grantId, false);
         if (!live || generation !== epoch.current) return;
         if (!result.allowed) {
+          void authStorage.removeItem(storeKey(uid)).catch(() => {});
           deny(denyMessage(result.reason));
           return;
         }
@@ -1018,7 +1087,7 @@ export function AuthGateway({
         <Text style={a.title}>Supabase hali ulanmagan</Text>
         <Text style={a.text}>
           GitHub loyihasidagi .env.example faylini .env qilib nusxalang.
-          TEZKASSA loyihasining Project URL va publishable key qiymatini
+          BIRKASSA loyihasining Project URL va publishable key qiymatini
           kiriting. SQL migratsiyasi va tez-admin Edge Function joylashtirilgach
           Expo serverini qayta ishga tushiring.
         </Text>
@@ -1032,6 +1101,32 @@ export function AuthGateway({
     <Screen>
       <Brand subtitle="Hisob tekshirilmoqda" />
       <ActivityIndicator color={green} size="large" />
+    </Screen>
+  ) : bootError ? (
+    <Screen>
+      <Brand subtitle="Saqlangan hisobni tiklash" />
+      <View style={a.panel}>
+        <Message
+          message={
+            message ||
+            "Internet yoki xavfsiz xotiraga ulanishda muammo. Hisobni qayta tekshiring."
+          }
+        />
+        <Action
+          title="Qayta tekshirish"
+          onPress={() => {
+            logoutFlag.current = false;
+            setMessage("");
+            setBootRetry((n) => n + 1);
+          }}
+        />
+        <Action
+          title="Hisobdan chiqish"
+          light
+          onPress={logout}
+          disabled={busy}
+        />
+      </View>
     </Screen>
   ) : !session ? (
     <Login busy={busy} message={message} onLogin={login} />
@@ -1058,6 +1153,11 @@ export function AuthGateway({
     />
   ) : access.stores.some((s) => s.must_change_password && s.active) ? (
     <PasswordChange onDone={logout} onLogout={logout} />
+  ) : restoringStore && !grant ? (
+    <Screen>
+      <Brand subtitle="Do‘koningiz ochilmoqda" />
+      <ActivityIndicator color={green} size="large" />
+    </Screen>
   ) : grant ? (
     renderStore({
       grant,

@@ -25,8 +25,8 @@ export function initializeReceiptBrand(db: DB) {
     "CREATE TABLE IF NOT EXISTS receipt_logos(id INTEGER PRIMARY KEY, data TEXT NOT NULL UNIQUE)",
   );
 }
-export function getReceiptBrand(db: DB, fallback = "TEZKASSA"): ReceiptBrand {
-  const name = brandName(fallback) || "TEZKASSA";
+export function getReceiptBrand(db: DB, fallback = "BIRKASSA"): ReceiptBrand {
+  const name = brandName(fallback) || "BIRKASSA";
   try {
     const value = db.getAllSync<{ value: string }>(
       "SELECT value FROM settings WHERE key='receipt_brand'",
@@ -89,9 +89,9 @@ export function receiptWithBrand(
   fallback?: string,
 ): Receipt {
   // Older receipts predate branding; use the registered shop name and no new logo.
-  const brand = r.brand ?? { name: brandName(fallback || "") || "TEZKASSA" };
+  const brand = r.brand ?? { name: brandName(fallback || "") || "BIRKASSA" };
   return { ...r, brand, brandLogo: getReceiptLogo(db, brand.logoId) };
 }
 export function receiptTitle(r: Receipt) {
-  return brandName(r.brand?.name || "") || "TEZKASSA";
+  return brandName(r.brand?.name || "") || "BIRKASSA";
 }

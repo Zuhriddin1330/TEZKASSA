@@ -117,7 +117,7 @@ export function createLabelPdf(p: Product, widthMm: 58 | 80) {
         after: 4,
       },
       { kind: "qr" },
-      { kind: "text", text: "TEZKASSA · Ichki kod", size: 8, center: true },
+      { kind: "text", text: "BIRKASSA · Ichki kod", size: 8, center: true },
     ],
     labelPayload(p),
     widthMm,

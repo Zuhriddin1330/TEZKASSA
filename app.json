@@ -1,16 +1,16 @@
 {
   "expo": {
-    "name": "TEZKASSA",
+    "name": "BIRKASSA",
     "slug": "tezkassa",
-    "version": "1.1.0",
+    "version": "1.2.0",
     "orientation": "portrait",
     "android": {
       "package": "uz.tezkassa.app",
       "adaptiveIcon": {
-        "foregroundImage": "./assets/tezkassa.png",
-        "backgroundColor": "#005443"
+        "foregroundImage": "./assets/birkassa.png",
+        "backgroundColor": "#082B53"
       },
-      "versionCode": 2
+      "versionCode": 3
     },
     "plugins": [
       "expo-sqlite",
@@ -41,8 +41,8 @@
           "_ipps._tcp"
         ]
       },
-      "buildNumber": "2"
+      "buildNumber": "3"
     },
-    "icon": "./assets/tezkassa.png"
+    "icon": "./assets/birkassa.png"
   }
 }

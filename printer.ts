@@ -40,7 +40,7 @@ async function ready(signal?: AbortSignal) {
   if (signal) ensureJobActive(signal);
   if (!native)
     throw Error(
-      "Bevosita Bluetooth uchun TEZKASSA Android development build kerak",
+      "Bevosita Bluetooth uchun BIRKASSA Android development build kerak",
     );
   if (Platform.OS === "android" && Number(Platform.Version) >= 31) {
     if (
@@ -63,7 +63,7 @@ export async function checkPrinter(p: PrinterConfig, signal?: AbortSignal) {
 export async function testPrinter(p: PrinterConfig, signal?: AbortSignal) {
   await (
     await ready(signal)
-  ).print(p.address, "TEZKASSA\nSinov cheki\nFISKAL CHEK EMAS", [], p.width);
+  ).print(p.address, "BIRKASSA\nSinov cheki\nFISKAL CHEK EMAS", [], p.width);
 }
 export async function printBluetooth(
   p: PrinterConfig,
@@ -104,7 +104,7 @@ export function printLabelBluetooth(
       money(item.price) +
       " / " +
       (item.unit || "dona") +
-      "\nTEZKASSA · Ichki kod",
+      "\nBIRKASSA · Ichki kod",
     labelPayload(item),
     signal,
   );
@@ -126,7 +126,7 @@ async function printRaster(
   const module = await ready(signal);
   if (header && logo && !module.printBranded)
     throw Error(
-      "Logotipli Bluetooth chek uchun TEZKASSA 1.1 APK versiyasini o‘rnating yoki tizim orqali chop eting.",
+      "Logotipli Bluetooth chek uchun BIRKASSA APK versiyasini o‘rnating yoki tizim orqali chop eting.",
     );
   const success =
     header && module.printBranded
