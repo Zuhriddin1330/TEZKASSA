@@ -55,9 +55,9 @@ export function QuickIntake({store,readItems,onSave,onClose}:Props){
    if(!img||!alive.current){disposePhoto(img?.uri);return;}
    disposePhoto(photoUri.current);photoUri.current=img.uri;setPhoto(img.uri);
    // Explicit per-image consent; the upload is only sent after the user presses analyze.
-   Alert.alert("AI tahlili","Rasm AI serveriga yuboriladi. Maxfiy hujjat yoki odamlarni kiritmang.",[
+   Alert.alert("AI tahlili","Rasm Google Gemini bepul xizmatiga yuboriladi va xizmatni yaxshilash uchun ishlatilishi, insonlar tomonidan ko‘rilishi mumkin. Faqat maxfiy bo‘lmagan mahsulot qadoqlari yoki oddiy nomlar ro‘yxati. Nakladnoy, narxlar, mijozlar, odamlar va maxfiy ma’lumotlarni yubormang.",[
     {text:"Bekor",style:"cancel"},
-    {text:"Tahlil qilish",onPress:()=>void analyze(img)}
+    {text:"Roziman, tahlil qilish",onPress:()=>void analyze(img)}
    ]);
   }catch(e){setMessage(e instanceof Error?e.message:"Rasm ochilmadi")}
   finally{lock.current=false;if(alive.current)setBusy(false)}
@@ -177,7 +177,7 @@ export function QuickIntake({store,readItems,onSave,onClose}:Props){
    {busy&&<ActivityIndicator size="large" color={green}/>}
    {step==="source"&&<>
     <Text style={styles.title}>Mahsulotlarni tez kiriting</Text>
-    <View style={styles.card}><Text style={styles.h2}>Rasm orqali AI</Text><Text style={styles.caption}>Tokcha, mahsulotlar, oddiy ro‘yxat yoki nakladnoy rasmini tanlang.</Text>
+    <View style={styles.card}><Text style={styles.h2}>Rasm orqali AI</Text><Text style={styles.caption}>Faqat maxfiy bo‘lmagan mahsulot qadoqlari yoki oddiy nomlar ro‘yxati rasmini tanlang. Nakladnoy uchun Excel ishlating.</Text>
      {photo&&<Image source={{uri:photo}} style={{width:"100%",height:155,borderRadius:12}} resizeMode="contain"/>}
      <Btn title="Kamera orqali rasmga olish" onPress={()=>void take("camera")} disabled={busy}/>
      <Btn title="Galereyadan rasm tanlash" onPress={()=>void take("gallery")} disabled={busy} light/>

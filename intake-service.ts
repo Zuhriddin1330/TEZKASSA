@@ -21,11 +21,14 @@ export function disposePhoto(uri?: string) {
 }
 export async function inspectInventoryPhoto(store:string,img:Awaited<ReturnType<typeof pickInventoryImage>>):Promise<IntakeRow[]>{
  if(!img?.base64)throw Error("Rasm tanlanmadi");
- const {data,error}=await client().functions.invoke("birkassa-intake",{body:{store,device:await deviceId(),image:"data:image/jpeg;base64,"+img.base64}});
+ const {data,error}=await client().functions.invoke("birkassa-intake",{body:{store,device:await deviceId(),consent:"gemini-free-public-products-v1",image:"data:image/jpeg;base64,"+img.base64}});
  if(error){
   let message="";
   try{message=(await (error as {context?:Response}).context?.json())?.error||"";}catch{}
   if(message==="AI_NOT_CONFIGURED"||message==="AI_MIGRATION_REQUIRED")throw Error("AI server hali sozlanmagan. Hozircha qo‘lda ro‘yxat yoki jadvaldan foydalaning.");
+  if(message==="AI_FREE_LIMIT")throw Error("Gemini bepul limiti tugadi. Keyinroq urinib ko‘ring yoki Excel / qo‘lda kiriting.");
+  if(message==="AI_PROVIDER_ACCESS")throw Error("Gemini bepul loyiha yoki kalit ruxsati yo‘q. Administratorga murojaat qiling.");
+  if(message==="AI_CONSENT_REQUIRED")throw Error("AI maxfiylik shartlari yangilangan. Ilovani yangilang.");
   if(message==="ACCESS_OR_LIMIT")throw Error("AI limiti yoki do‘kon ruxsati. Biroz kuting yoki administratorga murojaat qiling.");
   throw Error("AI javobi olinmadi. Internet va serverni tekshiring.");
  }

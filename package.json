@@ -1,6 +1,6 @@
 {
   "name": "tezkassa",
-  "version": "1.3.0",
+  "version": "1.3.1",
   "main": "index.ts",
   "dependencies": {
     "@pdf-lib/fontkit": "^1.1.1",
@@ -38,7 +38,7 @@
   "scripts": {
     "start": "expo start",
     "android": "expo start --android",
-    "test": "node test.mjs && node test-accounts.mjs",
+    "test": "node test.mjs && node test-accounts.mjs && node test-ai.mjs",
     "typecheck": "tsc --noEmit",
     "ios": "expo start --ios"
   },

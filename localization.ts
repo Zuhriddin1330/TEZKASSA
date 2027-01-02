@@ -145,7 +145,7 @@ Kamera orqali rasmga olish|Сделать фото
 Do‘kon yaratish|Создать магазин
 Dastlabki server sozlamasi|Первоначальная настройка сервера
 Rasm orqali AI|Распознавание по фото
-Tokcha, mahsulotlar, oddiy ro‘yxat yoki nakladnoy rasmini tanlang.|Выберите фото полки, товаров, списка или накладной.
+Faqat maxfiy bo‘lmagan mahsulot qadoqlari yoki oddiy nomlar ro‘yxati rasmini tanlang. Nakladnoy uchun Excel ishlating.|Выберите только фото общедоступной упаковки товаров или простого списка названий. Для накладных используйте Excel.
 Ro‘yxat va katalog|Список и каталог
 Nomlar|Названия
 Katalog|Каталог
