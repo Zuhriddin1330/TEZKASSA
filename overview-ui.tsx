@@ -1,7 +1,8 @@
+import {Text, TextInput} from "./localized-ui";
 import { receiptTitle } from "./receipt-brand";
 import { qty } from "./units";
 import React from "react";
-import { View, Text, Pressable, StyleSheet, Image } from "react-native";
+import { View, Pressable, StyleSheet, Image } from "react-native";
 import Svg, { Path, Rect, Circle } from "react-native-svg";
 import { money, receiptQR } from "./receipt";
 import type { Receipt, ExpiryBatch } from "./ledger";
@@ -260,7 +261,7 @@ export function Overview({
         <Tile
           icon="chart"
           label="Hisoblangan foyda"
-          value={money(d.profit)}
+          value={d.incomplete ? "Tannarx noma’lum" : money(d.profit)}
           tone={d.profit < 0 ? "danger" : "normal"}
         />
         <Tile icon="receipt" label="Savdolar" value={d.count + " ta"} />

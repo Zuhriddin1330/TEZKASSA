@@ -921,3 +921,30 @@ assert.deepEqual(
 console.log(
   "OK: continuous scanning, duplicate suppression, persistent-session recovery",
 );
+
+const { parseAiRows, csvRows, validateRow } = await import("./intake-core.ts");
+const drafts=parseAiRows({items:[{name:"Cola 1 L",quantity:6,cost:null,price:1234,code:"fake",box:{x:0,y:0,w:100,h:200}},{name:"",quantity:9},{name:"Fanta",quantity:-1,cost:2.5,box:{x:999,y:0,w:100,h:200}}]});
+assert.equal(drafts.length,2);assert.equal(drafts[0].code,"");assert.equal(drafts[0].price,"");assert.equal(drafts[0].quantity,"6");assert.equal(drafts[1].quantity,"");assert.equal(drafts[1].box,undefined);
+const row=csvRows('kod,nom,son,kelish,sotish\n"01234567","Cola, 1 L",6,,12000')[0];
+assert.equal(row.code,"01234567");assert.equal(row.name,"Cola, 1 L");assert.equal(validateRow(row,[],[]).cost,undefined);
+assert.throws(()=>validateRow(row,[],[row.code]));
+assert.throws(()=>validateRow({...row,price:""},[],[]));
+const {xlsxRows}=await import("./intake-file.ts");
+const {zipSync,strToU8}=await import("fflate");
+const sheet='<worksheet><sheetData><row>'+["kod","nom","son","kelish","sotish"].map((x,i)=>'<c r="'+String.fromCharCode(65+i)+'1" t="inlineStr"><is><t>'+x+'</t></is></c>').join("")+'</row><row><c r="A2" t="inlineStr"><is><t>01234567</t></is></c><c r="B2" t="inlineStr"><is><t>Fanta</t></is></c><c r="C2"><v>6</v></c><c r="E2"><v>12000</v></c></row></sheetData></worksheet>';
+assert.equal(xlsxRows(zipSync({"xl/worksheets/sheet1.xml":strToU8(sheet)}))[0].code,"01234567");
+const intakeDb=new DatabaseSync(":memory:");
+intakeDb.execSync=intakeDb.exec.bind(intakeDb);intakeDb.runSync=(s,...a)=>intakeDb.prepare(s).run(...a);intakeDb.getAllSync=(s,...a)=>intakeDb.prepare(s).all(...a);
+initialize(intakeDb);
+add(intakeDb,{code:"01234567",name:"Fanta",price:12000,cost:0,stock:6,costPending:1});
+assert.equal(products(intakeDb)[0].costPending,1);
+const intakeReceipt=sell(intakeDb,"ai-test",{"01234567":1},12000);
+assert.equal(intakeReceipt.lines[0].costPending,1);
+const reportModule=await import("./daily-report.ts");
+assert.equal(reportModule.dailyReports([intakeReceipt],[],[])[0].incomplete,true);
+assert.equal(reportModule.inventorySummary(products(intakeDb)).incomplete,true);
+const intakeLedger=await import("./ledger.ts");
+intakeLedger.editProduct(intakeDb,"01234567",{name:"Fanta",price:12000,cost:8000});
+assert.equal(products(intakeDb)[0].costPending,0);
+assert.equal(reportModule.dailyReports([intakeReceipt],[],[])[0].incomplete,true);
+console.log("OK: AI draft safety, code binding, CSV/XLSX import, pending cost and historical receipt");

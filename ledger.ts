@@ -25,6 +25,8 @@ export type Product = Measure & {
   name: string;
   price: number;
   cost: number;
+  /** New items may have unknown purchase cost; numeric zero is only a placeholder. */
+  costPending?: number;
   stock: number;
 };
 export type Basket = Record<string, number>;
@@ -74,7 +76,8 @@ export function initialize(db: DB) {
  FROM products p WHERE NOT EXISTS (SELECT 1 FROM stock_movements m WHERE m.code=p.code);`);
   db.execSync(`CREATE TABLE IF NOT EXISTS product_units(code TEXT PRIMARY KEY REFERENCES products(code),unit TEXT NOT NULL,internal INTEGER NOT NULL,packKind TEXT,packSize INTEGER,packPrice INTEGER,packCode TEXT UNIQUE);
   CREATE TABLE IF NOT EXISTS product_groups(code TEXT PRIMARY KEY REFERENCES products(code),category TEXT NOT NULL,favorite INTEGER NOT NULL);
-  CREATE VIEW IF NOT EXISTS measured_products AS SELECT p.*,g.category,g.favorite, coalesce(u.unit,'dona') AS unit, u.internal,u.packKind,u.packSize,u.packPrice,u.packCode FROM products p LEFT JOIN product_units u ON u.code=p.code LEFT JOIN product_groups g ON g.code=p.code;`);
+  DROP VIEW IF EXISTS measured_products;
+  CREATE VIEW measured_products AS SELECT p.*,CASE WHEN EXISTS (SELECT 1 FROM settings s WHERE s.key='pending-cost:'||p.code AND s.value='1') THEN 1 ELSE 0 END AS costPending,g.category,g.favorite, coalesce(u.unit,'dona') AS unit, u.internal,u.packKind,u.packSize,u.packPrice,u.packCode FROM products p LEFT JOIN product_units u ON u.code=p.code LEFT JOIN product_groups g ON g.code=p.code;`);
   initializePhotos(db);
   initializeReceiptBrand(db);
 }
@@ -268,6 +271,7 @@ export function add(db: DB, p: Product, date = "", photo?: string) {
       p.category?.trim() || "",
       p.favorite ? 1 : 0,
     );
+    if (p.costPending) setSetting(db, "pending-cost:" + p.code, "1");
     addBatch(db, p.code, expiry, p.stock);
     if (photo !== undefined) setProductPhoto(db, p.code, photo);
     recordMovement(
@@ -672,7 +676,7 @@ function recordMovement(
     next,
     p.cost,
     p.price,
-    reason.trim(),
+    (reason.trim() + (p.costPending ? " · [COST_PENDING]" : "")),
   );
 }
 export function movements(db: DB) {
@@ -765,7 +769,7 @@ export function editProduct(
   db.execSync("BEGIN IMMEDIATE");
   try {
     const p = getProduct(db, code);
-    if (p.stock > 0 && p.cost !== changes.cost)
+    if (p.stock > 0 && !p.costPending && p.cost !== changes.cost)
       throw Error(
         "Mavjud qoldiq tannarxini o‘zgartirib bo‘lmaydi. Qoldiq 0 bo‘lganda yangi tannarx kiriting.",
       );
@@ -834,7 +838,9 @@ export function editProduct(
               : "bekor qilindi"),
         );
     }
+    if (p.costPending) db.runSync("DELETE FROM settings WHERE key=?", "pending-cost:" + code);
     if (
+      p.costPending ||
       p.name !== changes.name.trim() ||
       p.cost !== changes.cost ||
       p.price !== changes.price

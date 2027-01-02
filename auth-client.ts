@@ -59,7 +59,8 @@ async function timedFetch(input: RequestInfo | URL, init?: RequestInit) {
   const stop = () => ctl.abort();
   if (source?.aborted) ctl.abort();
   else source?.addEventListener("abort", stop, { once: true });
-  const timer = setTimeout(stop, 20000);
+  const target = typeof input === "string" ? input : input instanceof URL ? input.href : input.url;
+  const timer = setTimeout(stop, target.includes("/functions/v1/birkassa-intake") ? 75000 : 20000);
   try {
     return await fetch(input, { ...init, signal: ctl.signal });
   } finally {

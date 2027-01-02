@@ -1,11 +1,10 @@
+import {Text, TextInput} from "./localized-ui";
 import React, { useRef, useState } from "react";
 import {
   Alert,
   Image,
   Pressable,
   StyleSheet,
-  Text,
-  TextInput,
   View,
 } from "react-native";
 import { type SQLiteDatabase } from "expo-sqlite";

@@ -14,6 +14,7 @@ export function dashboardData(
       date,
       revenue: d?.revenue ?? 0,
       profit: d?.net ?? 0,
+      incomplete: d?.incomplete ?? false,
       sales: d?.sales.length ?? 0,
     };
   }
@@ -32,6 +33,7 @@ export function dashboardData(
   return {
     revenue,
     profit: sum(current, "profit"),
+    incomplete: current.some(d=>d.incomplete),
     count: sum(current, "sales"),
     difference: revenue - before,
     changePercent: before > 0 ? ((revenue - before) / before) * 100 : null,

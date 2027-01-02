@@ -1,5 +1,6 @@
+import {Text, TextInput} from "./localized-ui";
 import React, { useState } from "react";
-import { Text, View, Pressable, TextInput, StyleSheet } from "react-native";
+import { View, Pressable, StyleSheet } from "react-native";
 import type { Product } from "./ledger";
 import {
   decimal,

@@ -1,7 +1,7 @@
+import {Text, TextInput} from "./localized-ui";
 import React, { useMemo, useState } from "react";
 import {
   View,
-  Text,
   Image,
   Pressable,
   StyleSheet,

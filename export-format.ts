@@ -28,11 +28,11 @@ export function reportsCsv(dates: ReturnType<typeof dailyReports>) {
       r.date,
       r.sales.length,
       r.revenue,
-      r.cost,
-      r.gross,
+      r.incomplete ? "Noma’lum" : r.cost,
+      r.incomplete ? "Noma’lum" : r.gross,
       r.expense,
-      r.loss,
-      r.net,
+      r.incomplete ? "Noma’lum" : r.loss,
+      r.incomplete ? "Noma’lum" : r.net,
     ]),
   ]);
 }
@@ -53,7 +53,7 @@ export function stockCsv(items: Product[], archived: Product[]) {
       "'" + p.code,
       p.name,
       qty(p, p.stock),
-      p.cost,
+      p.costPending ? "Noma’lum" : p.cost,
       p.price,
       status,
     ]),
@@ -80,7 +80,7 @@ export function movementsCsv(items: StockMovement[]) {
       qty(m, m.quantity),
       qty(m, m.before_stock),
       qty(m, m.after_stock),
-      m.unit_cost,
+      m.reason.includes("[COST_PENDING]") ? "Noma’lum" : m.unit_cost,
       m.reason,
     ]),
   ]);

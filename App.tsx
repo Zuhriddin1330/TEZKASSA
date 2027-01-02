@@ -1,3 +1,6 @@
+import {Text, TextInput, LanguageProvider, LanguageSelector} from "./localized-ui";
+import { QuickIntake } from "./quick-intake";
+import { validateRow, type IntakeRow } from "./intake-core";
 import { continuousScanner } from "./scan-gate";
 import { getReceiptBrand, receiptWithBrand } from "./receipt-brand";
 import { ReceiptBrandEditor, ReceiptBrandHeader } from "./receipt-brand-ui";
@@ -31,8 +34,6 @@ import React, {
 import {
   Alert,
   Pressable,
-  Text,
-  TextInput,
   View,
   ScrollView,
   StyleSheet,
@@ -258,14 +259,14 @@ function Sheet({
 }
 export default function App() {
   return (
-    <AuthGateway
+    <LanguageProvider><AuthGateway
       renderStore={(props) => (
         <StoreApp
           key={props.grant.id + ":" + props.email + ":" + props.grant.role}
           {...props}
         />
       )}
-    />
+    /></LanguageProvider>
   );
 }
 function StoreApp({
@@ -294,6 +295,7 @@ function StoreApp({
   const [cloudBusy, setCloudBusy] = useState(false);
   const cloudLock = useRef(false);
   const [items, setItems] = useState(() => products(db));
+  const [quickIntake, setQuickIntake] = useState(false);
   const [sales, setSales] = useState(() => history(db));
   const [returns, setReturns] = useState(() => refunds(db));
   const [page, setPage] = useState("Kassa");
@@ -605,7 +607,7 @@ function StoreApp({
   }
   function openEdit(p: Product) {
     editLock.current = false;
-    setEditForm({ name: p.name, price: String(p.price), cost: String(p.cost) });
+    setEditForm({ name: p.name, price: String(p.price), cost: p.costPending ? "" : String(p.cost) });
     setEditPack({
       ...newOptions,
       kind: p.packKind || "dona",
@@ -844,6 +846,22 @@ function StoreApp({
     } catch (e) {
       Alert.alert("Tekshiring", e instanceof Error ? e.message : String(e));
     }
+  }
+  function intakeSave(row: IntakeRow, done: string[]) {
+    if (!isOwner) throw Error("Faqat do‘kon egasi kirim qo‘sha oladi");
+    if (cloudLock.current) throw Error("Zaxira amali tugashini kuting");
+    const check=validateRow(row,[...products(db),...archivedProducts(db)],done);
+    if(check.previous){
+      if(!check.qty)throw Error("Mavjud mahsulotga kirim soni musbat bo‘lishi kerak");
+      restock(db,check.previous.code,check.qty);
+    }else{
+      add(db,{code:row.code,name:row.name,price:check.price,cost:check.cost??0,
+        costPending:check.cost===undefined?1:0,stock:check.qty,category:row.category,
+        unit:"dona"}, "", row.photo);
+      if(!row.photo)lookupPhoto(row.code);
+    }
+    refresh();
+    setPhotoRevision(n=>n+1);
   }
   function refresh() {
     setItems(products(db));
@@ -1939,17 +1957,18 @@ function StoreApp({
                     {inv.low.length}
                   </Text>
                   <Text style={{ color: "white" }}>
-                    Qoldiq tannarxi: {money(inv.cost)}
+                    Qoldiq tannarxi: {inv.incomplete ? "Tannarx noma’lum" : money(inv.cost)}
                   </Text>
                   <Text style={{ color: "white" }}>
                     Sotish qiymati: {money(inv.retail)}
                   </Text>
                   <Text style={{ color: "white" }}>
                     Qoldiqning taxminiy yalpi foydasi:{" "}
-                    {money(inv.retail - inv.cost)}
+                    {inv.incomplete ? "Tannarx noma’lum" : money(inv.retail - inv.cost)}
                   </Text>
                 </View>
-                <Button title="+ Yangi mahsulot" onPress={() => addForm()} />
+                <Button title="+ Tezkor kirim · AI / Excel / skaner" onPress={() => { closeScanner(); closeExpiryScanner(); setQuickIntake(true); }} />
+                <Button title="+ Yangi mahsulot" tone="light" onPress={() => addForm()} />
                 <Pressable
                   accessibilityRole="button"
                   onPress={() => navigate("Yaroqlilik muddati")}
@@ -2031,7 +2050,7 @@ function StoreApp({
                               {quantityText(p, p.stock)}
                             </Text>
                             <Text style={s.amount}>
-                              Sotish: {money(p.price)} · Kelish: {money(p.cost)}{" "}
+                              Sotish: {money(p.price)} · Kelish: {p.costPending ? "Noma’lum" : money(p.cost)}{" "}
                               / {p.unit || "dona"}
                               {p.packSize
                                 ? " · " +
@@ -2306,9 +2325,9 @@ function StoreApp({
                   <Text style={{ color: "#b8dacf" }}>
                     {report.date} · Hisoblangan foyda
                   </Text>
-                  <Text style={s.heroAmount}>{money(report.net)}</Text>
+                  <Text style={s.heroAmount}>{report.incomplete ? "Tannarx noma’lum" : money(report.net)}</Text>
                   <Text style={{ color: "white" }}>
-                    Yalpi foyda {money(report.gross)}
+                    Yalpi foyda {report.incomplete ? "Noma’lum" : money(report.gross)}
                   </Text>
                   <Text style={{ color: "#b8dacf", fontSize: 12 }}>
                     Kiritilgan xarajatlar va hisobdan chiqarilgan qoldiqdan
@@ -2326,7 +2345,7 @@ function StoreApp({
                   ].map(([label, value]) => (
                     <View key={label} style={s.row}>
                       <Text style={[s.caption, { flex: 1 }]}>{label}</Text>
-                      <Text style={s.bold}>{money(Number(value))}</Text>
+                      <Text style={s.bold}>{report.incomplete && label!=="Tushum (qaytarishlar chegirilgan)" && label!=="Kiritilgan xarajatlar" ? "Noma’lum" : money(Number(value))}</Text>
                     </View>
                   ))}
                   <Text style={s.caption}>
@@ -2389,7 +2408,7 @@ function StoreApp({
                           · {r.lines.length} xil
                         </Text>
                         <Text style={{ fontSize: 12, color: green }}>
-                          Yalpi foyda: {money(r.profit)}
+                          Yalpi foyda: {r.lines.some(p=>p.costPending) ? "Tannarx noma’lum" : money(r.profit)}
                         </Text>
                       </View>
                       <Text style={{ color: green, fontWeight: "700" }}>
@@ -2856,6 +2875,7 @@ function StoreApp({
             {page === "Xodimlar" && isOwner && <OwnerTeam storeId={grant.id} />}
             {page === "Sozlamalar" && (
               <>
+                <LanguageSelector />
                 {isOwner && (
                   <ReceiptBrandEditor
                     key={brandRevision}
@@ -3179,6 +3199,7 @@ function StoreApp({
               })}
           </View>
         </KeyboardAvoidingView>
+        {isOwner && quickIntake && <QuickIntake store={grant.id} readItems={()=>[...products(db),...archivedProducts(db)]} onSave={intakeSave} onClose={()=>setQuickIntake(false)}/>}
         <Sheet visible={expiryCamera} onClose={closeExpiryScanner}>
           <Text style={s.title}>Mahsulotni tekshirish</Text>
           {expiryCamera && (
@@ -3382,12 +3403,12 @@ function StoreApp({
               />
               <Text style={s.caption}>
                 Kelish narxi{" "}
-                {editing.stock ? "(qoldiq 0 bo‘lganda tahrirlanadi)" : ""}
+                {editing.stock && !editing.costPending ? "(qoldiq 0 bo‘lganda tahrirlanadi)" : ""}
               </Text>
               <TextInput
                 style={s.input}
                 keyboardType="number-pad"
-                editable={editing.stock === 0}
+                editable={editing.stock === 0 || !!editing.costPending}
                 value={editForm.cost}
                 onChangeText={(cost) => setEditForm((v) => ({ ...v, cost }))}
               />

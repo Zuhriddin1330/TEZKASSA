@@ -1,3 +1,4 @@
+import {Text, TextInput, LanguageSelector} from "./localized-ui";
 import React, { useEffect, useRef, useState } from "react";
 import {
   ActivityIndicator,
@@ -8,8 +9,6 @@ import {
   Pressable,
   ScrollView,
   StyleSheet,
-  Text,
-  TextInput,
   View,
 } from "react-native";
 import { SafeAreaProvider, SafeAreaView } from "react-native-safe-area-context";
@@ -152,6 +151,7 @@ function Brand({ subtitle }: { subtitle: string }) {
         BIRKASSA
       </Text>
       <Text style={{ fontSize: 13, color: muted }}>{subtitle}</Text>
+      <LanguageSelector />
     </View>
   );
 }

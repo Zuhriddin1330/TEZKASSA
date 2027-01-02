@@ -246,3 +246,23 @@ Sinov: 10 dona sutni ikki muddatli partiyaga bo‘lib kiriting; yaqin muddatli p
 - Android APK → Sozlamalar → Chek printeri → 1. Bluetooth orqali printerni juftlash → Android sozlamasida juftlang, PIN bo‘lsa printer qo‘llanmasiga qarang. Ilovaga qaytganda juftlangan ro‘yxat yangilanadi yoki 2. Juftlangan qurilmalarni ko‘rish tugmasini bosing.
 - Qurilma yonidagi **Ulanish** orqali haqiqiy SPP socket tekshiriladi. Muvaffaqiyatli tekshiruvdan so‘ng printer saqlanadi. 58 yoki 80 mm ni tanlang, 4. Sinov chekini chiqarish tugmasini bosing. Qog‘oz chiqqanini ko‘rib tasdiqlang. Savdodan keyingi Chop etish tugmasi tanlangan qurilmaga yuboradi. Ulanish har bir chekda alohida ochiladi, doimiy ulanish ko‘rsatilmaydi.
 - Native modul avval xavfsiz RFCOMM, ulanish muvaffaqiyatsiz bo‘lsa mos juftlangan Classic SPP qurilma uchun insecure RFCOMM ulanishini sinaydi. Qisman yuborilgan chek qayta yuborilmaydi. BLE-only, USB, Wi-Fi yoki boshqa protokolli printerlarni bu modul qo‘llamaydi. Fizik printer modeli bilan tekshirish zarur. Bu fiskal chek emas.
+
+## BIRKASSA 1.3.0 — AI tezkor ombor
+
+**Ombor → + Tezkor kirim**: rasm/yozma ro‘yxat/nakladnoy → AI takliflari → nom, miqdor va rasmlarni ko‘rib tasdiqlash → skaner (har bir mahsulot uchun haqiqiy kod) → sotish narxi → saqlash va keyingi mahsulot. Agar miqdor noma’lum bo‘lsa, ko‘rinadigan standart 1 dona; tannarx ma’lum bo‘lmasa uni bo‘sh qoldirish mumkin (hisobotda foyda noma’lum, eski cheklar o‘zgarmaydi). Mavjud kodga yangi mahsulot yaratilmaydi, alohida tasdiqlangan kirim qo‘shiladi; narx/tannarx o‘zgarmaydi. Mahsulot fotosi manba rasmdan qirqiladi yoki avvalgi GTIN katalogidan qidiriladi, topilmaganiga soxta rasm yaratilmaydi. Noto‘g‘ri rasmni tekshirib olib tashlash mumkin.
+
+Internet/AI yo‘q bo‘lsa nomlarni qatorlab yozish, CSV/TSV va Excel (.xlsx) mavjud. Bir import 100 qatorgacha, 2 MB; shablon birinchi varaq, A–E ustunlar: kod,nom,son,kelish,sotish. Kod ustunini matn formatida saqlang (boshlang‘ich nollar yo‘qolmasin). Bo‘sh tannarx noma’lum; formula o‘rniga qiymat. Katalogda faqat administrator tekshirgan mahsulotlar ko‘rinadi; katalog boshida bo‘sh, do‘konlarning narxlari/qoldiqlari umumlashtirilmaydi. Til tanlash kirish va Sozlamalarda: lotin, kirill, ruscha; asosiy navigatsiya va tezkor kirim tarjima qilingan, eski matnlar, dinamik xabarlar va chek hujjatlarida ayrim o‘zbekcha matnlar saqlanishi mumkin.
+
+### Server — bir marta, egasi bajaradi
+1. Supabase SQL Editor: `supabase/migrations/202701020001_intake.sql` ni to‘liq ishga tushiring (1.0 accounts migratsiyasi avval ishlagan bo‘lishi kerak). Qo‘shimcha jadvallar, eski savdo va loginlarga zarar yo‘q. 
+2. Supabase Edge Functions: `birkassa-intake` nomi bilan `supabase/functions/birkassa-intake/index.ts` ni deploy qiling. JWT tekshiruvi funksiyada `auth.getUser(token)` bilan bajariladi. Legacy JWT gateway yangi signing key bilan xato bersa, aynan shu funksiya uchun gateway legacy verify sozlamasini o‘chirib, ichki tekshiruvni saqlang.
+3. AI pullik API alohida. Faqat xarajatni tasdiqlagach Supabase Edge Function secrets ichida `OPENAI_API_KEY`, `BIRKASSA_AI_MODEL` (rasm va strict JSON schema qo‘llaydigan Responses model), `BIRKASSA_AI_ENABLED=true` ni qo‘ying. Maxfiy kalitni .env public, APK yoki GitHubga yozmang. API so‘rovlari egasi, faol obuna, biriktirilgan qurilma va har do‘kon uchun 25/kun + 8 soniya interval tekshiruvlaridan o‘tadi. Xizmat tashqi AIga rasmni yuborishdan avval tasdiq so‘raydi. Model yoqilmaganda qo‘lda/Excel ishlaydi; hech qanday AI natijasi to‘qilmaydi. OpenAI hisobida loyiha uchun xarajat chegarasi va foydalanish monitoringini sozlang.
+4. Android qurilmasida haqiqiy login → rasm → skaner → narx → ombor → savdo → zaxira; iOS qurilmasida ham alohida sinash kerak. APKni eskisini o‘chirmasdan, o‘sha imzo bilan yangilang.
+
+### Lokal tekshiruv va APK
+```powershell
+npm ci
+npm run typecheck
+npm test
+npx eas-cli@latest build --platform android --profile preview
+```

@@ -20,6 +20,8 @@ const sql = readFileSync(
 );
 await db.exec(sql);
 await db.exec(sql);
+const intakeSQL = readFileSync(new URL("./supabase/migrations/202701020001_intake.sql",import.meta.url),"utf8");
+await db.exec(intakeSQL);await db.exec(intakeSQL);
 const a = "00000000-0000-4000-8000-000000000001",
   o1 = "00000000-0000-4000-8000-000000000002",
   o2 = "00000000-0000-4000-8000-000000000003",
@@ -94,6 +96,18 @@ assert.equal(
   "DEVICE",
 );
 assert.equal((await rpc("tk_team", ["$1"], [s1])).length, 2);
+await assert.rejects(()=>rpc("tk_ai_reserve",["$1","$2","$3"],[o1,s1,d1]));
+await service();
+assert.equal(await rpc("tk_ai_reserve",["$1","$2","$3"],[c1,s1,d1]),false);
+assert.equal(await rpc("tk_ai_reserve",["$1","$2","$3"],[o1,s2,d1]),false);
+assert.equal(await rpc("tk_ai_reserve",["$1","$2","$3"],[o1,s1,d2]),false);
+assert.equal(await rpc("tk_ai_reserve",["$1","$2","$3"],[o1,s1,d1]),true);
+assert.equal(await rpc("tk_ai_reserve",["$1","$2","$3"],[o1,s1,d1]),false);
+await q("insert into tk_catalog_items(code,name,approved) values('12345678','Fanta',true),('12345679','Fanta private',false)");
+await user(o1);
+assert.equal((await q("select * from tk_catalog_search($1,$2)",[s1,"Fanta"])).length,1);
+assert.equal((await q("select * from tk_catalog_search($1,$2)",[s2,"Fanta"])).length,0);
+
 await assert.rejects(() => rpc("tk_team", ["$1"], [s2]));
 assert.equal(await rpc("tk_can_backup", ["$1"], [s1]), true);
 assert.equal(await rpc("tk_can_backup", ["$1"], [s2]), false);

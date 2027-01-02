@@ -2,7 +2,7 @@
   "expo": {
     "name": "BIRKASSA",
     "slug": "tezkassa",
-    "version": "1.2.0",
+    "version": "1.3.0",
     "orientation": "portrait",
     "android": {
       "package": "uz.tezkassa.app",
@@ -10,7 +10,7 @@
         "foregroundImage": "./assets/birkassa.png",
         "backgroundColor": "#082B53"
       },
-      "versionCode": 3
+      "versionCode": 4
     },
     "plugins": [
       "expo-sqlite",
@@ -41,7 +41,7 @@
           "_ipps._tcp"
         ]
       },
-      "buildNumber": "3"
+      "buildNumber": "4"
     },
     "icon": "./assets/birkassa.png"
   }
